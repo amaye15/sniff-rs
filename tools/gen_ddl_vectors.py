@@ -11,7 +11,7 @@ columns). `cargo test` checks the schema reader in src/lib.rs against these.
 
 Needs psql/pg_dump 17 and mysql/mysqldump on PATH (Homebrew:
 /opt/homebrew/opt/postgresql@17/bin, /opt/homebrew/opt/mysql/bin) and the
-two servers running (see CLAUDE.md, "real-engine verification").
+two servers running (see docs/history, "real-engine verification").
 """
 import argparse
 import json

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the synthetic inputs behind the scale numbers in CLAUDE.md "Phase 10".
+"""Makes the synthetic inputs behind the scale numbers in docs/history "Phase 10".
 
     python3 tools/gen_scale.py files  OUT_DIR 50000
     python3 tools/gen_scale.py tables OUT_DIR 1000 100    # 1,000 SQLite files of 100 tables
