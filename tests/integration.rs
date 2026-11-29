@@ -4717,7 +4717,7 @@ fn xport_short_numerics_tagged_missing_and_cp1252_text() {
     }
     let real = &column(cols, "REAL8")["numeric_stats"];
     assert_eq!(real["min"].as_f64().unwrap(), -0.1);
-    assert_eq!(real["max"].as_f64().unwrap(), 3.141592653589793);
+    assert_eq!(real["max"].as_f64().unwrap(), std::f64::consts::PI);
     let short = &column(cols, "SHORT4")["numeric_stats"];
     assert_eq!(short["count"], 4);
     assert_eq!(short["min"].as_f64().unwrap(), -7.5);
@@ -17415,7 +17415,8 @@ fn single_byte_encodings_decode_through_the_code_page_tables() {
 #[cfg(feature = "cjk")]
 #[test]
 fn east_asian_encodings_decode_with_the_encoding_flag() {
-    let cases: [(&str, &str, &str, [&str; 3], [&str; 3]); 6] = [
+    type Case<'a> = (&'a str, &'a str, &'a str, [&'a str; 3], [&'a str; 3]);
+    let cases: [Case; 6] = [
         (
             "shift_jis",
             "shift_jis",
@@ -19659,11 +19660,7 @@ fn netcdf_masks_fill_values_missing_values_and_nan() {
 #[test]
 fn netcdf_nrows_bounds_the_rows_and_a_cut_file_is_refused() {
     let sql = run_sql("edge_netcdf_classic.nc", &["--nrows", "5"]);
-    assert_eq!(
-        sql.matches("2020-01-01 00:00:00'").count() >= 5,
-        true,
-        "{sql}"
-    );
+    assert!(sql.matches("2020-01-01 00:00:00'").count() >= 5, "{sql}");
     let dir = std::env::temp_dir().join(format!("sniff-rs-nc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let bytes = std::fs::read(fixture("edge_netcdf_classic.nc")).unwrap();
