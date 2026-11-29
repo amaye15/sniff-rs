@@ -53,7 +53,7 @@ jobs:
         include:
           - os: ubuntu-latest
             cargo-flags: ""
-          - os: macos-14
+          - os: macos-15
             cargo-flags: ""
           # Windows debug binaries get a 1MB main-thread stack (vs 8MB on
           # Unix) - too small for the depth-guard paths the
