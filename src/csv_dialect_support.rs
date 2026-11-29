@@ -1,4 +1,3 @@
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// How a delimited file is laid out. `'\0'` means "none": a delimiter

@@ -1,4 +1,3 @@
-
 use super::*;
 
 const HEADER_MAGIC: [u8; 6] = *b"\xFD7zXZ\x00";

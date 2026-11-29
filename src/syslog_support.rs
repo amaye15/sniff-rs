@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn expect_char(line: &str, pos: usize, c: char) -> Option<usize> {

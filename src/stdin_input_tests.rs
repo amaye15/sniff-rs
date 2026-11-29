@@ -1,4 +1,3 @@
-
 use super::*;
 
 // Deliberately doesn't cover the actual `-` branch here - reading

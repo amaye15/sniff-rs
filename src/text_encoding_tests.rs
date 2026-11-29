@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// A reader that hands out at most `step` bytes per call, so every

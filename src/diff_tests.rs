@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn col(name: &str, ideal_type: &str, missing_pct: f64, samples: &[&str]) -> DiffColumn {

@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// Rows per block: big enough to amortize a read, small enough to keep

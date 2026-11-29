@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// One field of a Delta table's own resolved schema, in the table's

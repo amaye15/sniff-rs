@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// The direct guard against the exact drift this whole catalog exists

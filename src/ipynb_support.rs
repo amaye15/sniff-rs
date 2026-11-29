@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// Streams top-level `cells` straight off a `BufReader` via

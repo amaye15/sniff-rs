@@ -1,4 +1,3 @@
-
 use super::id_checksum_support::*;
 
 /// `tests/fixtures/id_checksum_vectors.tsv` holds python-stdnum's verdict

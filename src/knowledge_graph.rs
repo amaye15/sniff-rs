@@ -1,4 +1,3 @@
-
 use super::code_facts::{self, CodeFacts};
 use super::content_scan::{
     self, ColumnContent, CustomPattern, EntityKind, KnownFiles, Normalize, ScanGuard,

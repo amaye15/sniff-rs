@@ -1,4 +1,3 @@
-
 use super::*;
 
 // `lz_back_copy` - the shared LZ77 back-reference copy every hand-rolled

@@ -1,4 +1,3 @@
-
 use super::geometry_support::*;
 
 /// `tests/fixtures/geometry_vectors.tsv`: `kind<TAB>value<TAB>0|1`.

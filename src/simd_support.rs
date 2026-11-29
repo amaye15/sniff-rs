@@ -1,4 +1,3 @@
-
 use std::simd::cmp::SimdPartialEq;
 use std::simd::prelude::*;
 

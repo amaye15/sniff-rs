@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn dense(s: &str) -> Vec<Option<String>> {

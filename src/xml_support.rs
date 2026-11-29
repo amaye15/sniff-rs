@@ -1,4 +1,3 @@
-
 use super::*;
 
 const MAX_XML_DEPTH: usize = 512;

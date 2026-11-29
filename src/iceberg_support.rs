@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// One field of an Iceberg table's own resolved *current* schema.

@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// One parsed INI document: an ordered list of sections (`None` for

@@ -1,4 +1,3 @@
-
 use super::vobject_support::{UnfoldingLines, insert_pooling, parse_property_line, unescape_value};
 use super::*;
 

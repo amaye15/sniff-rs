@@ -1,4 +1,3 @@
-
 use super::CjkEncoding;
 
 static SJIS: &[u8] = include_bytes!("cjk/sjis.bin");

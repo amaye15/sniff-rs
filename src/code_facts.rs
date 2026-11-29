@@ -1,4 +1,3 @@
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CodeFacts {
     pub(crate) language: String,

@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// A sanity cap on the decompressed length a Snappy stream's own

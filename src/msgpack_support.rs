@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// A real, adversarial-testing-found bound, not an arbitrary round

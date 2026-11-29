@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// Guards `geometry_to_wkt`'s own recursion (only `GeometryCollection`

@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// Reads a `\S+` token (one or more non-whitespace characters) starting

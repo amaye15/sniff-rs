@@ -1,4 +1,3 @@
-
 use super::*;
 
 const BLOCK_MAGIC: u64 = 0x3141_5926_5359;

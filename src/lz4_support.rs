@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// Reads LZ4's "linear small integer code" (LSIC): a run of `0xFF`

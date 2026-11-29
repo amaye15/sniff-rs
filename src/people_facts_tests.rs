@@ -1,4 +1,3 @@
-
 use super::json_support;
 use super::people_facts::*;
 

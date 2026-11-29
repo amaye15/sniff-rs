@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// `(words, help)`: a command as typed after `sniff-rs`, and its help.

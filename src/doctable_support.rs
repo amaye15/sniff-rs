@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// How many columns or table cells one document may claim; a hostile

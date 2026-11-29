@@ -1,4 +1,3 @@
-
 #[cfg(any(feature = "mbox", feature = "vcard", feature = "icalendar"))]
 use std::collections::BTreeMap;
 

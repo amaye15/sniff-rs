@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// Streams `log.entries` straight off a `BufReader` via `json_

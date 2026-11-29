@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// Streams RFC 5545/6350 content lines one at a time off a

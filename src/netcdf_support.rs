@@ -1,4 +1,3 @@
-
 use super::scidata_support::*;
 use super::*;
 use std::cell::RefCell;

@@ -1,4 +1,3 @@
-
 use super::*;
 
 const MAX_DEPTH: u32 = 512;

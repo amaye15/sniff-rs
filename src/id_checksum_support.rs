@@ -1,4 +1,3 @@
-
 /// `0-9` is 0-9 and `A-Z` is 10-35; anything else (including lower case,
 /// which none of these standards use) has no value.
 fn alnum(c: u8) -> Option<u32> {
