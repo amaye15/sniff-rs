@@ -10,7 +10,7 @@ https://github.com/apache/poi/tree/trunk/test-data/spreadsheet
 Apache POI is licensed under the Apache License 2.0
 (https://github.com/apache/poi/blob/trunk/legal/LICENSE). These files are
 vendored here because no tool available in this project's development
-environment can *write* a genuine `.xlsb` file (see CLAUDE.md's
+environment can *write* a genuine `.xlsb` file (see docs/history's
 Dependency footprint section for the full story - openpyxl/xlsxwriter
 only write `.xlsx`, and LibreOffice's own `.xlsb` export filter doesn't
 work at all), so a real, independently-produced file was the only way to

@@ -10,7 +10,7 @@ The `sas7bdat` crate is licensed under the MIT license (per its own
 `Cargo.toml`: `license = "MIT"`). This file is vendored here because no
 tool available in this project's development environment can *write* a
 genuine `.sas7bdat` file - it's a proprietary binary format with no
-public writer tool (see CLAUDE.md's Known limitations for the fuller
+public writer tool (see docs/history's Known limitations for the fuller
 story - `pyreadstat`, the usual option, only writes `.dta`/`.sav`/
 `.xport`, not sas7bdat itself). This was previously a real, standing gap:
 before this fixture, `columns_from_sas7bdat`/`sas7bdat_support` had no

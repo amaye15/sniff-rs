@@ -14,7 +14,7 @@ any of the format's own 18 defined variants, past or present - can't be
 produced with an ordinary writer tool (pyarrow, DuckDB, and friends only
 ever write real, currently-defined logical types), so a real, independently
 -produced adversarial file was the only way to verify this reader's
-forward-compatible handling of it (see CLAUDE.md's Dependency footprint
+forward-compatible handling of it (see docs/history's Dependency footprint
 section for the full story - the same "vendor a real file when self-
 generation is genuinely impossible" call already made for the POI `.xlsb`
 and `sas7bdat` fixtures).
@@ -131,7 +131,7 @@ above):
 Vendored for the same reason as the files above, and each locking in a
 real, distinct finding from the nested/repeated-column reconstruction
 phase (`ReaderNode`/`build_reader_tree`/`decode_row_group_nested` in
-`src/lib.rs` - see CLAUDE.md's own writeup for the full story):
+`src/lib.rs` - see docs/history's own writeup for the full story):
 `parquet_nested_map_no_value.parquet` exercises a MAP whose `key_value`
 group carries no `value` field at all - a case the Parquet spec
 explicitly permits ("treat as a list"), confirmed directly against the

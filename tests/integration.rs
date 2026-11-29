@@ -3321,7 +3321,7 @@ fn parquet_map_and_dictionary_columns_are_handled() {
     assert_eq!(category["sample_values"][0], "gold");
 
     // A Map column reconstructs as an array of {"key", "value"} pairs (the
-    // hand-rolled reader's own deliberate choice - see CLAUDE.md's Phase F
+    // hand-rolled reader's own deliberate choice - see docs/history's Phase F
     // writeup - rather than a native keyed JSON object), so it flattens
     // into fixed `.key`/`.value` sub-columns rather than one sub-column per
     // distinct map key.
@@ -3988,7 +3988,7 @@ fn xml_treats_homogeneous_children_as_records_and_attributes_as_at_columns() {
 }
 
 // Namespace prefixes are stripped (not resolved via real URI lookup - see
-// CLAUDE.md's Dependency footprint section for why that's a deliberate,
+// docs/history's Dependency footprint section for why that's a deliberate,
 // scoped stand-in), matching xmltree's own observed behavior: a plain
 // <link> and a namespaced <atom:link> merge into the same flattened
 // column, and a namespaced xsi:type attribute becomes plain @type - a
@@ -4948,7 +4948,7 @@ fn yaml_top_level_sequence_of_scalars_becomes_one_value_column() {
 }
 
 // Found while validating the hand-rolled YAML parser (replacing
-// serde_norway - see CLAUDE.md's Dependency footprint section) against a
+// serde_norway - see docs/history's Dependency footprint section) against a
 // real Kubernetes deployment manifest: a block sequence indented at the
 // *same* level as its own key (`containers:` followed by `- name: ...`
 // with no extra indentation), a real, common style YAML explicitly
@@ -4973,7 +4973,7 @@ fn yaml_handles_a_block_sequence_indented_the_same_as_its_own_key() {
 // single most common real-world "array of objects" shape) used to build a
 // fresh `Vec` holding a full copy of every remaining line in the document
 // on every call - once per record. This fixture is small (correctness
-// only; the large-file timing evidence lives in CLAUDE.md/BENCHMARKS.md),
+// only; the large-file timing evidence lives in docs/history/BENCHMARKS.md),
 // but exercises the exact code path the bug lived in.
 #[cfg(feature = "yaml")]
 #[test]
@@ -5061,7 +5061,7 @@ fn excel_reports_one_table_per_sheet() {
 // .ods reads through the same InputFormat::Xlsx path as .xlsx (calamine's
 // own open_workbook_auto covers all four formats under one --features
 // xlsx flag) - dispatched internally to a hand-rolled ODF reader rather
-// than calamine, see CLAUDE.md's Dependency footprint section. Its own
+// than calamine, see docs/history's Dependency footprint section. Its own
 // date-value attribute is already a clean ISO string (no Excel-style
 // epoch-serial resolution needed the way .xlsx's native dates require).
 #[cfg(feature = "xlsx")]
@@ -5137,7 +5137,7 @@ fn ods_handles_a_real_scale_repeated_empty_row_block_without_hanging() {
 
 // .xls (Excel 97-2003, BIFF8) reads through the same InputFormat::Xlsx path
 // as .xlsx/.ods - dispatched internally to a hand-rolled OLE2/CFBF +
-// BIFF8 record reader rather than calamine, see CLAUDE.md's Dependency
+// BIFF8 record reader rather than calamine, see docs/history's Dependency
 // footprint section. Unlike .ods, .xls's own dates ARE Excel-style
 // epoch-day serials (the same 1900 system .xlsx uses), resolved through
 // the exact same `xlsx_serial_to_ymd`/`xlsx_format_serial` machinery.
@@ -5166,7 +5166,7 @@ fn xls_is_auto_detected_from_content_when_extensionless() {
 #[cfg(feature = "xlsx")]
 #[test]
 fn xls_resolves_native_date_and_datetime_serials_not_raw_day_counts() {
-    // The exact same bug class documented in CLAUDE.md for .xlsx (a
+    // The exact same bug class documented in docs/history for .xlsx (a
     // native date cell silently rendering as Excel's meaningless raw
     // day-count serial, e.g. "45306") - this fixture was generated with
     // real openpyxl datetime.date/datetime.datetime values, then
@@ -5214,7 +5214,7 @@ fn xls_reports_one_table_per_sheet_and_extracts_formula_and_error_cells() {
 
 // .xlsb (Excel Binary Workbook) reads through the same InputFormat::Xlsx
 // path as .xlsx/.xls/.ods - dispatched internally to a hand-rolled
-// BIFF12 reader rather than calamine, see CLAUDE.md's Dependency
+// BIFF12 reader rather than calamine, see docs/history's Dependency
 // footprint section. Fixtures here are real files vendored from Apache
 // POI's own test-data (see tests/fixtures/poi_xlsb_PROVENANCE.md) -
 // this project can't generate its own .xlsb fixtures at all (no tool in
@@ -5277,7 +5277,7 @@ fn ini_reports_one_table_per_section_and_pools_duplicate_keys() {
 }
 
 // Locks in the hand-rolled INI parser's quoting/escaping behavior (see
-// CLAUDE.md's Dependency footprint section) at the full-pipeline level -
+// docs/history's Dependency footprint section) at the full-pipeline level -
 // the unit-level cross-check against rust-ini itself lives in src/lib.rs.
 #[cfg(feature = "ini")]
 #[test]
@@ -6105,7 +6105,7 @@ fn xml_many_shallow_self_closing_siblings_is_not_miscounted_as_too_deep() {
 // adversarial.csv, nested_typed.jsonl) - so the risk this section actually
 // covers isn't "does UUID detection work," it's "does *this format's own
 // reader* hand suggest_ideal_type the raw value unmangled." That's a real,
-// format-specific failure mode this project has hit before (see CLAUDE.md's
+// format-specific failure mode this project has hit before (see docs/history's
 // design philosophy: Excel's writer silently turning a leading-zero zip
 // code into a number is exactly this class of bug, just for a different
 // heuristic). Before this section, most formats below had never had a
@@ -6494,7 +6494,7 @@ fn cbor_reads_indefinite_length_arrays_maps_bytes_and_text() {
 // unsigned major-type-0 value up to `u64::MAX`, and a negative major-
 // type-1 value down to `-1 - u64::MAX`, confirmed against
 // `ciborium::value::Integer`'s own internal representation - see
-// CLAUDE.md). This fixture carries exactly those two extremes.
+// docs/history). This fixture carries exactly those two extremes.
 #[cfg(feature = "cbor")]
 #[test]
 fn cbor_reads_integers_beyond_i64_range_via_i128() {
@@ -7036,7 +7036,7 @@ fn syslog_rfc5424_does_not_force_a_mixed_z_and_offset_timestamp_column_into_one_
     // timestamp representations across its 3 lines - a literal "Z" suffix
     // (line 1/3) and an explicit numeric offset (line 2), both legal RFC
     // 3339. DATE_FORMATS requires one *single* candidate format to match
-    // every value in the column (see CLAUDE.md's "fixed candidate list,
+    // every value in the column (see docs/history's "fixed candidate list,
     // not a fuzzy parser" design note) - "%.fZ" and "%.f%z" are two
     // different candidates, and neither matches all 3 lines at once
     // (verified directly against chrono: the "%z" specifier does not
@@ -7354,7 +7354,7 @@ fn malformed_dbase_fails_cleanly() {
 }
 
 // A soft-deleted dBase record (the 0x2A "marked for deletion" flag byte)
-// is skipped entirely - a real, documented code path (see CLAUDE.md's
+// is skipped entirely - a real, documented code path (see docs/history's
 // Architecture section) that had zero fixture coverage before the
 // `dbase_support` hand-roll: neither `sample.dbf` nor `type_detection.dbf`
 // contains a deleted record. This fixture (hand-built raw bytes, matching
@@ -10644,7 +10644,7 @@ fn directory_batch_with_sniffable_and_gzipped_files() {
 // --- Streaming: --nrows bounds real I/O for SPSS and NumPy too ---
 // Both readers were converted from a single whole-remaining-file/whole-
 // array-body read to reading exactly as many rows as --nrows asks for
-// (see CLAUDE.md's "Streaming reads / memory footprint" section). These
+// (see docs/history's "Streaming reads / memory footprint" section). These
 // two tests prove that's genuinely true of *disk reads*, not just of how
 // many rows end up profiled afterward: a file truncated right after
 // enough bytes for a handful of rows still succeeds with a small enough
@@ -11530,7 +11530,7 @@ fn diff_missing_positional_arguments_is_an_actionable_error_not_a_panic() {
 // Uses INI, not SQLite, to build the two multi-table dictionaries below -
 // deliberately: this project's own standing rule is that no automated
 // `cargo test` spawns a real external database engine CLI (see
-// CLAUDE.md's own "Deliberately not covered by an automated `cargo
+// docs/history's own "Deliberately not covered by an automated `cargo
 // test`" note under `--load-into`), and INI already gives one table per
 // section (see `columns_from_ini`) with nothing more than a plain text
 // file to write - no subprocess, no optional external tool, needed at all.
@@ -11570,7 +11570,7 @@ fn diff_multi_table_dictionaries_match_tables_by_name() {
 
 // --- `sniff-rs diff` - committed fixture pairs, exercising every change
 // kind and classification at once, plus malformed/degenerate inputs.
-// These are permanent, reviewable assets (see CLAUDE.md's own "reviewable
+// These are permanent, reviewable assets (see docs/history's own "reviewable
 // without reading test code" convention for every other format's fixture
 // corpus) rather than only ever built on the fly under a TempDir.
 
@@ -13036,7 +13036,7 @@ fn stdin_input_without_an_output_path_is_an_actionable_error() {
 
 /// `--output-format sql`'s own inline mode does a genuine *second* pass
 /// over the same input to emit literal `INSERT` rows once column types
-/// are known (see CLAUDE.md's own "SQL script output" section) - for
+/// are known (see docs/history's own "SQL script output" section) - for
 /// stdin input, that second pass has to re-read the same temporary file
 /// the first pass already consumed, not stdin itself a second time
 /// (which would already be exhausted). This proves that actually works,
