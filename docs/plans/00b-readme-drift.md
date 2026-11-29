@@ -49,3 +49,18 @@ so it drifts each time a format is added. `--help` is already guarded by
 
 - `CHANGELOG.md`, under `[Unreleased]` / Fixed: "README lists every format."
 - No `docs/history` record is needed.
+
+## Also: single-feature build warnings
+
+`python3 -I tools/check_features.py` reports dead-code warnings that
+already exist on `main`, in four single-feature builds:
+- `parquet`: `stream_parquet_rows`;
+- `cjk`: `decode`;
+- `sas7bdat`: `format_spec_name` and `kind_label`;
+- `markdown`: `MAX_COLUMNS`, `MAX_SPAN`, `SPAN_BUDGET`,
+  `MAX_TABLE_DEPTH`, `push_text` and `ENTITIES` in `doctable_support`.
+
+Fix each one by gating the item on the features that use it
+(`#[cfg(any(feature = "a", feature = "b"))]`). Use a narrow
+`#[allow(dead_code)]` with a one-line reason only when gating would be
+wrong. At the end, `check_features.py` must report 0 problems.
