@@ -57,11 +57,9 @@ fn readme_table_first_cells(heading: &str) -> Vec<String> {
             continue;
         } else if line.starts_with('#') {
             in_section = line.trim_end() == heading;
-        } else if in_section {
-            if let Some(row) = line.trim().strip_prefix('|') {
-                let first = row.split('|').next().unwrap_or("");
-                cells.push(first.trim().to_string());
-            }
+        } else if in_section && let Some(row) = line.trim().strip_prefix('|') {
+            let first = row.split('|').next().unwrap_or("");
+            cells.push(first.trim().to_string());
         }
     }
     cells
