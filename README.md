@@ -145,7 +145,7 @@ Pick one row. All binaries are the full build (every format, SIMD on).
 |---|---|---|
 | Prebuilt binary (macOS/Linux) | `curl -fsSL https://raw.githubusercontent.com/amaye15/sniff-rs/main/install.sh \| bash` | macOS arm64/x86_64, Linux x86_64/arm64 |
 | Prebuilt binary (Windows) | `powershell -c "irm https://raw.githubusercontent.com/amaye15/sniff-rs/main/install.ps1 \| iex"` | Windows x86_64 (native PowerShell, no git-bash needed) |
-| Homebrew | `brew tap amaye15/sniff-rs && brew install sniff-rs` | macOS, Linux |
+| Homebrew | `brew tap amaye15/sniff-rs && brew trust --formula amaye15/sniff-rs/sniff-rs && brew install sniff-rs` (on Homebrew older than 7, leave out the `brew trust` step) | macOS, Linux |
 | cargo-binstall | `cargo binstall sniff-rs` | macOS, Linux, Windows |
 | From source (nightly required) | `cargo +nightly install --locked --git https://github.com/amaye15/sniff-rs` | anywhere Rust runs |
 | Minimal stable build | `cargo install --locked --no-default-features --git https://github.com/amaye15/sniff-rs` | anywhere stable Rust runs |

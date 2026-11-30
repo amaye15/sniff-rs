@@ -34,8 +34,13 @@ class SniffRs < Formula
     end
   end
 
+  # Homebrew unpacks the archive and enters its one top-level folder, so
+  # the files are at the top here.
   def install
-    bin.install Dir["sniff-rs-*/sniff-rs"]
+    bin.install "sniff-rs"
+    bash_completion.install "completions/sniff-rs.bash" => "sniff-rs"
+    zsh_completion.install "completions/_sniff-rs"
+    fish_completion.install "completions/sniff-rs.fish"
   end
 
   test do
