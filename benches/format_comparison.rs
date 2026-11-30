@@ -1,6 +1,6 @@
 //! Same underlying 10,000-row dataset (7 columns: int id, free-text name,
 //! date, float amount, bool, UUID, int score), written to five different
-//! formats from one pandas DataFrame (`benches/fixtures/generate.py`) so
+//! formats by `tools/gen_bench_fixtures` (one set of rows) so
 //! the comparison is genuinely apples-to-apples - not just "same row
 //! count," but byte-identical values across formats. Answers "which
 //! format does this tool read fastest," as opposed to `end_to_end.rs`'s
@@ -42,7 +42,7 @@ fn benchmarks(c: &mut Criterion) {
         let path = fixture(&format!("comparison_data.{ext}"));
         assert!(
             path.exists(),
-            "missing bench fixture {path:?} - run benches/fixtures/generate.py first"
+            "missing bench fixture {path:?} - run tools/gen_bench_fixtures first (see its README.md)"
         );
         group.bench_with_input(ext, &path, |b, path| {
             b.iter(|| run_binary(path));

@@ -1973,7 +1973,7 @@ flattening carrying more overhead than the flat CSV reader's straight-line
 column loop.
 
 **Format comparison** (same 10,000-row dataset, byte-identical across
-formats - see `benches/fixtures/generate.py`):
+formats - see `tools/gen_bench_fixtures`):
 
 | Format | Time |
 |---|---|

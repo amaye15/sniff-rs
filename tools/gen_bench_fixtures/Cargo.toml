@@ -1,0 +1,19 @@
+[package]
+name = "gen_bench_fixtures"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not part of the sniff-rs build. Regenerates benches/fixtures/comparison_data.*
+# (CSV, JSON, Parquet, SQLite, Excel) with no Python. Run from the repository root:
+#   cargo run --release --manifest-path tools/gen_bench_fixtures/Cargo.toml -- benches/fixtures
+# See README.md.
+[dependencies]
+# The Mersenne Twister core, to reproduce NumPy's legacy `RandomState`.
+rand_mt = { version = "6", default-features = false }
+arrow = { version = "59.2.0", default-features = false }
+parquet = { version = "59.2.0", default-features = false, features = ["arrow", "snap"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+rust_xlsxwriter = "0.105.0"
+
+[workspace]

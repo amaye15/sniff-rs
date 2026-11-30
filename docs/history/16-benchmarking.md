@@ -42,8 +42,8 @@ benchmark needs and a `std::time::Instant` harness can't easily give it):
   these two need no optional feature, so this target always runs.
 - **`benches/format_comparison.rs`** — "which format does this tool read
   fastest, for the *same* data?" Not just the same row count -
-  `benches/fixtures/generate.py` writes one pandas DataFrame to five
-  formats at once (CSV/JSON/Parquet/SQLite/Excel), so the values are
+  `tools/gen_bench_fixtures` (Rust; it replaced a pandas script)
+  writes one set of rows to five formats at once (CSV/JSON/Parquet/SQLite/Excel), so the values are
   byte-identical across formats, not just similarly shaped. Gated behind
   `required-features = ["parquet", "sqlite", "xlsx"]` in `Cargo.toml`, so
   a plain `cargo bench` skips it rather than failing to build. A real

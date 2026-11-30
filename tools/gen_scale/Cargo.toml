@@ -1,0 +1,17 @@
+[package]
+name = "gen_scale"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not part of the sniff-rs build. Makes the synthetic inputs behind the scale
+# numbers in docs/history/31-connect-everything-roadmap.md (Phase 10), with
+# no Python. Run from the repository root:
+#   cargo run --release --manifest-path tools/gen_scale/Cargo.toml -- files OUT_DIR 50000
+# See README.md.
+[dependencies]
+# The Mersenne Twister core, to reproduce Python's `random.Random`.
+rand_mt = { version = "6", default-features = false }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+
+[workspace]
