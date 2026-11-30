@@ -141,8 +141,10 @@ numbers next to the Python numbers in the feature's history doc, from
 ## Acceptance (end of 0d-3)
 
 - `git ls-files '*.py'` lists only `tests/fixtures/edge_graph_code/**`.
-- `grep -ri python .github tests/integration.rs tools` finds nothing,
-  except text about the Python *language* that the code reader supports.
+- No file outside `tests/fixtures/edge_graph_code` runs or holds Python
+  code: no `python`/`python3` command, no `pip`, no `.py` script. Text that
+  names Python (a comment that a fixture first came from a Python library,
+  or code that reproduces a Python random generator) is allowed.
 - CI is green on all three operating systems with no Python installed.
 - `tools/oracles/README.md` lists every check, with how to run it and
   what it needs.

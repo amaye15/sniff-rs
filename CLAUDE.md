@@ -91,10 +91,13 @@ Pitfalls:
 - `tools/` holds standalone Rust crates that are not part of the sniff-rs
   build, each with its own `Cargo.toml` and `[workspace]`:
   - `tools/xtask` holds the verification helpers `compare`, `sweep` and
-    `features` (see its README).
+    `features`, and `homebrew`, which renders the Homebrew formula in the
+    release workflow (see its README). It is `std` only.
   - `tools/oracles` holds the independent checks, one subcommand per
     check (`cargo run --release --manifest-path tools/oracles/Cargo.toml -- <check>`).
-  - `tools/gen_*` crates generate tables and fixtures.
+  - `tools/gen_*` crates generate tables and fixtures: `gen_cjk_tables`,
+    `gen_bench_fixtures` (the benchmark data) and `gen_scale` (the scale
+    inputs).
   - Older Python scripts are still in `tools/`. Do not run them, change
     them or add to them; they are being replaced (`docs/plans/00d-no-python.md`).
 - `docs/history/` holds the full design and verification record, one file
@@ -193,7 +196,8 @@ All of these are required before a branch merges:
   fast-forward merged to `main` and pushed, and then the branch is deleted.
 - `.github/workflows/ci.yml` runs the lint, the full test suite on Ubuntu,
   macOS and Windows (release profile on Windows), and the minimal stable
-  build. Windows has a 1 MB main-thread stack in debug builds, and paths
+  build. Its `tools` job lints and tests the generator crates. Windows
+  has a 1 MB main-thread stack in debug builds, and paths
   use `\`. Test with that in mind.
 - A `v*` tag runs `.github/workflows/release.yml`. It builds 5 targets,
   smoke-tests them, publishes to crates.io and updates the Homebrew tap.
@@ -248,3 +252,4 @@ The full list is in `docs/history/32-known-limitations-roadmap.md`.
 | `30-graph-improvements.md` | Graph cache, join engine, exports, diff |
 | `31-connect-everything-roadmap.md` | Graph phases 1-10 |
 | `32-known-limitations-roadmap.md` | Full known-limitations list |
+| `33-no-python.md` | Replacing every Python script with Rust (phase 0d) |

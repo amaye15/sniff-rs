@@ -116,8 +116,8 @@ tests do.
 
 ## Measure
 
-On a 50,000-file tree made by the Rust port of `gen_scale` (Phase 0d,
-`tools/gen-scale`), measure these and put the
+On a 50,000-file tree made by the Rust `gen_scale` crate (
+`tools/gen_scale`), measure these and put the
 numbers in the history doc:
 - a cold build;
 - a warm build;
