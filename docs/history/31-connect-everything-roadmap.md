@@ -733,5 +733,6 @@ one SQLite file of 5,000 and of 10,000 tables), default build, 10 cores.
 **Disclosed.** The scale inputs are synthetic: real corpora have more varied
 files, and a name shared by a few hundred tables still makes tens of
 thousands of sibling links. `from_json` reads the file twice.
-`tools/gen_scale.py` makes the inputs; there is no oracle (the point is time
+`tools/gen_scale` (a Rust crate; it was a Python script when this phase
+ran) makes the inputs; there is no oracle (the point is time
 and memory), only byte equality with the old output and the unit tests above.
