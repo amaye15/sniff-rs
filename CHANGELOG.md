@@ -6,6 +6,16 @@ All notable changes to sniff-rs are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed
+- The build, test, CI and release tooling no longer uses Python. The
+  Homebrew formula is rendered by `xtask homebrew` (a Rust subcommand of
+  `tools/xtask`). The benchmark data files and the scale inputs come from
+  two Rust crates, `tools/gen_bench_fixtures` and `tools/gen_scale`. Six
+  integration tests build their fixtures in Rust, with dev-dependencies
+  only (the new one is `flate2`). CI installs no Python. The shipped binary
+  and its output are unchanged: `xtask compare` reports no difference on
+  any fixture.
+
 ### Fixed
 - README lists every format. A new "Supported formats" section has one row
   for each format and each container, and the opening paragraph names the

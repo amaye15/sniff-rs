@@ -49,7 +49,7 @@ jobs:
       - run: cargo clippy --manifest-path tools/xtask/Cargo.toml -- -D warnings
       - run: cargo test --manifest-path tools/xtask/Cargo.toml
 
-  # The data generators that replaced the Python scripts. Each is its own
+  # The data generators for benchmark and scale inputs. Each is its own
   # crate and has its own dependencies (arrow, parquet, rusqlite), so this
   # job runs beside `lint` and does not slow it.
   tools:
