@@ -15,7 +15,7 @@ fn found<'a>(pattern: &str, text: &'a str) -> Vec<&'a str> {
 #[test]
 fn matches_python_re() {
     // Every line is [pattern, text, [[start, end], ...]] in characters,
-    // from `tools/gen_regex_vectors.py` (Python's `re`, ASCII mode).
+    // from `oracles regex-vectors` (the regex crate, ASCII mode).
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/regex_vectors.jsonl"

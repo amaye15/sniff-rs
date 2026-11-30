@@ -13,7 +13,7 @@ publish = false
 [dependencies]
 # The Mersenne Twister core, to reproduce Python's `random.Random`.
 rand_mt = { version = "6", default-features = false }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 regex = "1"
 mail-parser = "1.0.3"
 unicode_names2 = "4.0.0"

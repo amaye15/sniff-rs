@@ -1,8 +1,8 @@
 use super::json_support;
 use super::people_facts::*;
 
-/// Address lists against Python's `email.utils.getaddresses`
-/// (tools/gen_address_vectors.py).
+/// Address lists against `mail-parser` and Python's `getaddresses`, which
+/// agree (`oracles address-vectors`, tools/oracles).
 fn check_address_vectors(text: &str, limit: usize) -> (usize, Vec<String>) {
     let (mut checked, mut bad) = (0, Vec::new());
     for line in text.lines() {
@@ -33,8 +33,8 @@ fn check_address_vectors(text: &str, limit: usize) -> (usize, Vec<String>) {
     (checked, bad)
 }
 
-/// Mailboxes, address books and calendars against Python's mailbox/
-/// email, vobject and icalendar (tools/gen_people_vectors.py).
+/// Mailboxes, address books and calendars against mail-parser and the
+/// ical crate (`oracles people-vectors`, tools/oracles).
 #[cfg(any(feature = "mbox", feature = "vcard", feature = "icalendar"))]
 #[test]
 fn people_in_mail_contacts_and_calendars_match_python() {

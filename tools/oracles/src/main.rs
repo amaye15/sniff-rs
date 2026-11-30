@@ -5,6 +5,7 @@ mod cjk_vectors;
 mod code_access_vectors;
 mod code_ts_vectors;
 mod code_vectors;
+mod ddl_vectors;
 mod people_vectors;
 mod pyjson;
 mod pyrandom;
@@ -32,6 +33,11 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "cjk-vectors",
         cjk_vectors::run,
         "generate | compare   tests/fixtures/cjk_bigram_vectors.jsonl (unicode_names2)",
+    ),
+    (
+        "ddl-vectors",
+        ddl_vectors::run,
+        "generate | compare   tests/fixtures/ddl_vectors.jsonl (needs PostgreSQL and MySQL servers)",
     ),
     (
         "people-vectors",

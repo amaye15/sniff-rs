@@ -3,6 +3,7 @@
 //! vector files came from `json.dumps`, so output in the same format makes a
 //! line-by-line comparison with them meaningful.
 
+#[derive(Clone)]
 pub enum J {
     Null,
     Bool(bool),

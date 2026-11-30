@@ -21,8 +21,8 @@ fn writes(f: &CodeFacts) -> Vec<&str> {
         .collect()
 }
 
-/// Checks `sql_refs` against a vectors file made by
-/// `tools/gen_sql_vectors.py` (sqlglot's tables for each statement).
+/// Checks `sql_refs` against a vectors file made by `oracles sql-vectors`
+/// (sqlparser's tables for each statement).
 fn check_sql_vectors(text: &str, limit: usize) -> (usize, Vec<String>) {
     let mut checked = 0;
     let mut bad = Vec::new();
@@ -64,7 +64,7 @@ fn check_sql_vectors(text: &str, limit: usize) -> (usize, Vec<String>) {
     (checked, bad)
 }
 
-/// The committed statements (generated, sqlglot as the oracle).
+/// The committed statements (generated, sqlparser as the oracle).
 #[test]
 fn sql_tables_match_sqlglot_on_generated_statements() {
     let path = concat!(
@@ -287,8 +287,8 @@ fn access_diff(src: &str, want: &json_support::Value) -> AccessDiff {
     (missing, extra, want.len())
 }
 
-/// Generated programs (tools/gen_code_access_vectors.py --synthetic),
-/// with `ast` as the oracle for which files they read and write.
+/// Generated programs (`oracles code-access-vectors generate`), with a
+/// Python parser as the oracle for which files they read and write.
 #[test]
 fn python_accesses_match_ast_on_generated_programs() {
     let path = concat!(
@@ -320,7 +320,7 @@ fn python_accesses_match_ast_on_generated_programs() {
     );
 }
 
-/// Reads a vectors file made by `tools/gen_code_access_vectors.py` over
+/// Reads a vectors file made by `oracles code-access-vectors files` over
 /// real files and checks the reads and writes found in each. Run with
 /// SNIFF_CODE_ACCESS_VECTORS=<jsonl>.
 #[test]
@@ -357,7 +357,7 @@ fn python_accesses_match_ast_on_a_corpus() {
 }
 
 /// Imports and accesses in JavaScript, Rust, Java and Go files against
-/// tree-sitter (tools/gen_code_ts_vectors.py). Run with
+/// tree-sitter (`oracles code-ts-vectors files`). Run with
 /// SNIFF_CODE_TS_VECTORS=<jsonl>.
 #[test]
 #[ignore]
@@ -447,8 +447,8 @@ fn tree_sitter_vectors_match_on_a_corpus() {
     assert_eq!(bad_files, 0);
 }
 
-/// Reads a vectors file made by `tools/gen_code_vectors.py` from the
-/// Python standard library with `ast`, and checks every file's imports.
+/// Reads a vectors file made by `oracles code-vectors files` from the
+/// Python standard library, and checks every file's imports.
 /// Run with SNIFF_CODE_VECTORS=<jsonl>.
 #[test]
 #[ignore]

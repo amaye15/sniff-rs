@@ -1494,9 +1494,9 @@ mod tests {
         assert_eq!(terms, vec!["network", "neural", "网络"]);
     }
 
-    /// 600 texts in ten scripts and what Python says their pairs are, with
-    /// each character's script taken from its Unicode name
-    /// (`tools/gen_cjk_vectors.py`).
+    /// 600 texts in ten scripts and what their pairs are, with each
+    /// character's script taken from its Unicode name
+    /// (`oracles cjk-vectors`, tools/oracles).
     #[test]
     fn pairs_match_the_unicode_name_vectors() {
         let text = include_str!("../tests/fixtures/cjk_bigram_vectors.jsonl");

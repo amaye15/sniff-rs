@@ -216,7 +216,7 @@ fn broken_scripts_do_not_panic() {
 }
 
 /// pg_dump and mysqldump output for random schemas, against the
-/// servers' catalogs (tools/gen_ddl_vectors.py).
+/// servers' catalogs (`oracles ddl-vectors`, tools/oracles).
 #[test]
 fn dumps_match_the_servers_catalogs() {
     let (checked, bad) = run(

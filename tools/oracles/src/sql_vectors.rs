@@ -510,6 +510,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match args {
         [mode, path] if mode == "generate" => crate::write_lines(path, &lines()?),
         [mode, path] if mode == "compare" => compare(path),
+        [mode, path, postgres, mysql] if mode == "unparsable" => unparsable(path, postgres, mysql),
         _ => Err("usage: oracles sql-vectors generate OUT.jsonl | compare FILE.jsonl".into()),
     }
 }
@@ -522,6 +523,30 @@ fn strings(v: &serde_json::Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Writes the committed statements that `sqlparser` cannot parse into two
+/// scripts, one for PostgreSQL and one for MySQL (the statements with a
+/// backtick), so that a real server can say whether it accepts them:
+///
+///   oracles sql-vectors unparsable FILE.jsonl pg.sql my.sql
+///   psql -X -f pg.sql            (every statement must give a syntax error)
+///   mysql --force < my.sql       (the same)
+fn unparsable(path: &str, postgres: &str, mysql: &str) -> Result<(), String> {
+    let committed = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let (mut pg, mut my) = (String::new(), String::new());
+    for line in committed.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let sql = v["sql"].as_str().unwrap_or("");
+        if analyze(sql).is_some() {
+            continue;
+        }
+        let target = if sql.contains('`') { &mut my } else { &mut pg };
+        target.push_str(sql);
+        target.push_str(";\n");
+    }
+    std::fs::write(postgres, pg).map_err(|e| format!("{postgres}: {e}"))?;
+    std::fs::write(mysql, my).map_err(|e| format!("{mysql}: {e}"))
 }
 
 /// Draws the old script's statements and walks the committed file beside
