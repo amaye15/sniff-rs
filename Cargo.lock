@@ -2993,6 +2993,7 @@ dependencies = [
  "dbase",
  "dta",
  "encoding_rs",
+ "flate2",
  "geojson",
  "ical",
  "json5",

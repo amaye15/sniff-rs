@@ -49,6 +49,24 @@ jobs:
       - run: cargo clippy --manifest-path tools/xtask/Cargo.toml -- -D warnings
       - run: cargo test --manifest-path tools/xtask/Cargo.toml
 
+  # The data generators that replaced the Python scripts. Each is its own
+  # crate and has its own dependencies (arrow, parquet, rusqlite), so this
+  # job runs beside `lint` and does not slow it.
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+          components: rustfmt, clippy
+      - run: cargo fmt --check --manifest-path tools/gen_bench_fixtures/Cargo.toml
+      - run: cargo clippy --all-targets --manifest-path tools/gen_bench_fixtures/Cargo.toml -- -D warnings
+      - run: cargo test --manifest-path tools/gen_bench_fixtures/Cargo.toml
+      - run: cargo fmt --check --manifest-path tools/gen_scale/Cargo.toml
+      - run: cargo clippy --all-targets --manifest-path tools/gen_scale/Cargo.toml -- -D warnings
+      - run: cargo test --manifest-path tools/gen_scale/Cargo.toml
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -74,14 +92,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.NIGHTLY }}
-      # A few integration tests generate fixtures on the fly via Python
-      # (numpy, pandas + pyreadstat). Runners ship Python but not these
-      # packages; `python -m pip` (not bare `pip`) is the portable
-      # invocation across all three OSes.
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install numpy pandas pyreadstat
       - run: cargo build ${{ matrix.cargo-flags }}
       - run: cargo test ${{ matrix.cargo-flags }}
 

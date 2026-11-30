@@ -420,6 +420,9 @@ ical = "0.11.0"
 # to reproduce those bugs just to keep a comparison test green.
 # `mbox_support` is instead verified directly against real fixture
 # content in `mbox_reader_captures_every_message_including_the_last`.
+# Dev-only. `tests/integration.rs` writes a gzip file with it, so no test
+# needs an outside program to make a fixture (CLAUDE.md rule 11).
+flate2 = "1"
 
 # harness = false on every target below: Criterion supplies its own `main`,
 # replacing the default libtest harness (which doesn't understand

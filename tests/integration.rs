@@ -19,26 +19,6 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A Python interpreter for the handful of tests that generate a fixture
-/// on the fly (numpy/pyreadstat/zstd/gzip via `-c`). Tries `python3`
-/// first, falling back to `python`: Windows never provides the `python3`
-/// alias (python.org installer, Store, and setup-python all ship
-/// `python.exe`), so hardcoding `python3` breaks every one of those tests
-/// there. One probe process per call is negligible next to the fixture
-/// generation itself.
-fn python() -> Command {
-    let probe = Command::new("python3")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if probe {
-        Command::new("python3")
-    } else {
-        Command::new("python")
-    }
-}
-
 /// Runs the binary against a fixture with the given --output-format, writing
 /// to stdout ("-"), and returns the parsed document.
 fn run_with_format(
@@ -10271,17 +10251,16 @@ fn csv_with_bom_and_gzip_both_handled() {
     let dir = TempDir::new();
     let src = fixture("malformed_bom.csv");
     let gz_path = dir.path().join("bom.csv.gz");
-    let py_code = format!(
-        "import gzip; data=open(r'{}','rb').read(); open(r'{}','wb').write(gzip.compress(data))",
-        src.to_str().unwrap(),
-        gz_path.to_str().unwrap()
-    );
-    let out = python().args(["-c", &py_code]).output().unwrap();
+    // Gzip the fixture with the flate2 dev-dependency (a real, independent
+    // deflate encoder), so the test needs no outside program.
+    let data = std::fs::read(&src).unwrap();
     assert!(
-        out.status.success(),
-        "failed to gzip bom file: {}",
-        String::from_utf8_lossy(&out.stderr)
+        data.starts_with(&[0xEF, 0xBB, 0xBF]),
+        "malformed_bom.csv must start with a UTF-8 BOM"
     );
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, &data).unwrap();
+    std::fs::write(&gz_path, encoder.finish().unwrap()).unwrap();
     let doc = run_json(gz_path.to_str().unwrap(), &[]);
     let cols = doc["tables"]
         .as_object()
@@ -10582,23 +10561,19 @@ fn zstd_decompresses_trailing_comma_fixture_transparently() {
     let dir = TempDir::new();
     let src = fixture("sample.csv");
     let zst_path = dir.path().join("sample.csv.zst");
-    let py_code = format!(
-        "import subprocess, pathlib; subprocess.run(['zstd','-f',r'{}','-o',r'{}'], check=True)",
-        src.to_str().unwrap(),
-        zst_path.to_str().unwrap()
+    // Compress the fixture with the zstd dev-dependency (the reference
+    // libzstd), so the test needs no `zstd` program and never skips.
+    let data = std::fs::read(&src).unwrap();
+    std::fs::write(&zst_path, zstd::encode_all(&data[..], 3).unwrap()).unwrap();
+    let output = Command::new(bin())
+        .args([zst_path.to_str().unwrap(), "-", "--output-format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "zstd decompressed sample.csv should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    let out = python().args(["-c", &py_code]).output().unwrap();
-    if out.status.success() {
-        let output = Command::new(bin())
-            .args([zst_path.to_str().unwrap(), "-", "--output-format", "json"])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "zstd decompressed sample.csv should succeed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
 }
 
 #[test]
@@ -10657,23 +10632,24 @@ fn directory_batch_with_sniffable_and_gzipped_files() {
 fn npy_nrows_stops_reading_before_a_truncated_tail() {
     let dir = TempDir::new();
     let path = dir.path().join("big.npy");
-    // A real, C-order 2D float64 array (1000 rows x 4 cols) via numpy
-    // itself, so the header this reader has to parse is genuine, not
-    // hand-guessed.
-    let py_code = format!(
-        "import numpy as np; a = np.arange(1000*4, dtype='<f8').reshape(1000, 4); np.save(r'{}', a)",
-        path.to_str().unwrap()
-    );
-    let out = python().args(["-c", &py_code]).output().unwrap();
-    assert!(
-        out.status.success(),
-        "failed to generate npy fixture: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // A real, C-order 2D float64 array (1000 rows x 4 cols) written by the
+    // independent `npyz` dev-dependency, so the header this reader has to
+    // parse is genuine, not hand-guessed.
+    let mut full = Vec::new();
+    {
+        use npyz::WriterBuilder;
+        let mut writer = npyz::WriteOptions::new()
+            .default_dtype()
+            .shape(&[1000, 4])
+            .writer(&mut full)
+            .begin_nd()
+            .unwrap();
+        writer.extend((0..1000 * 4).map(|i| i as f64)).unwrap();
+        writer.finish().unwrap();
+    }
 
     // Truncate to header + exactly 10 rows' worth of data, well short of
     // the 1000 the header itself declares.
-    let full = std::fs::read(&path).unwrap();
     let header_len = full.len() - 1000 * 4 * 8;
     let truncated = &full[..header_len + 10 * 4 * 8];
     std::fs::write(&path, truncated).unwrap();
@@ -10703,20 +10679,30 @@ fn npy_nrows_stops_reading_before_a_truncated_tail() {
 fn spss_nrows_stops_reading_before_a_truncated_tail() {
     let dir = TempDir::new();
     let path = dir.path().join("big.sav");
-    // A real, uncompressed .sav via pyreadstat, so the dictionary/case-
-    // data layout this reader has to parse is genuine.
-    let py_code = format!(
-        "import pyreadstat, pandas as pd, numpy as np\n\
-         df = pd.DataFrame({{'id': np.arange(1000, dtype='int64'), 'name': [f'user_{{i}}' for i in range(1000)]}})\n\
-         pyreadstat.write_sav(df, r'{}')\n",
-        path.to_str().unwrap()
-    );
-    let out = python().args(["-c", &py_code]).output().unwrap();
-    assert!(
-        out.status.success(),
-        "failed to generate sav fixture: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // A real, uncompressed .sav written by the independent `ambers` dev-
+    // dependency, so the dictionary/case-data layout this reader has to
+    // parse is genuine.
+    {
+        use arrow57::array::{Int64Array, StringArray};
+        use arrow57::datatypes::{DataType, Field, Schema};
+        use arrow57::record_batch::RecordBatch;
+        use std::sync::Arc;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, false),
+        ]));
+        let ids = Int64Array::from_iter_values(0..1000);
+        let names = StringArray::from_iter_values((0..1000).map(|i| format!("user_{i}")));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(ids), Arc::new(names)]).unwrap();
+        ambers::write_sav(
+            &path,
+            &batch,
+            &ambers::SpssMetadata::default(),
+            ambers::Compression::None,
+            None,
+        )
+        .expect("failed to generate sav fixture");
+    }
 
     // Truncate well before the file's own declared case count is
     // satisfied, but past enough real case data for a handful of rows.
@@ -13860,24 +13846,26 @@ fn graph_samples_deepens_overlap_evidence_on_raw_files() {
     // disjoint, the full columns share v7 and v8.
     let dir = TempDir::new();
     let db = dir.path().join("overlap.sqlite");
-    let setup = format!(
-        "import sqlite3; con = sqlite3.connect(r'{}'); \
-         con.execute('CREATE TABLE agents (ref_code TEXT, name TEXT)'); \
-         con.executemany('INSERT INTO agents VALUES (?, ?)', [(f'v{{i}}', f'n{{i}}') for i in range(1, 11)]); \
-         con.execute('CREATE TABLE jobs (ref_code TEXT, title TEXT)'); \
-         con.executemany('INSERT INTO jobs VALUES (?, ?)', [(f'w{{i}}', 't') for i in range(1, 4)] + [('v7', 't'), ('v8', 't')]); \
-         con.commit(); con.close()",
-        db.to_str().unwrap()
-    );
-    let out = python()
-        .args(["-c", &setup])
-        .output()
-        .expect("failed to run python");
-    assert!(
-        out.status.success(),
-        "failed to build sqlite fixture: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // Built with the `rusqlite` dev-dependency (a real SQLite engine).
+    {
+        let con = rusqlite::Connection::open(&db).expect("failed to open sqlite fixture");
+        con.execute_batch(
+            "CREATE TABLE agents (ref_code TEXT, name TEXT); \
+             CREATE TABLE jobs (ref_code TEXT, title TEXT);",
+        )
+        .unwrap();
+        for i in 1..=10 {
+            con.execute(
+                "INSERT INTO agents VALUES (?1, ?2)",
+                [format!("v{i}"), format!("n{i}")],
+            )
+            .unwrap();
+        }
+        for code in ["w1", "w2", "w3", "v7", "v8"] {
+            con.execute("INSERT INTO jobs VALUES (?1, 't')", [code])
+                .unwrap();
+        }
+    }
 
     let output = run_graph(&[
         "explain",
@@ -18987,24 +18975,23 @@ fn fastq_gz_reads_through_the_wrapper() {
     let dir = std::env::temp_dir().join(format!("sniff-rs-fq-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let gz = dir.join("reads.fastq.gz");
-    let status = Command::new("gzip")
-        .arg("-c")
-        .arg(fixture("edge_fastq_biopython_example.fastq"))
-        .stdout(std::fs::File::create(&gz).unwrap())
-        .status();
-    if status.is_ok_and(|s| s.success()) {
-        let out = Command::new(bin())
-            .args([gz.to_str().unwrap(), "-", "--output-format", "json"])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(doc["format"], "fastq");
-    }
+    // Gzip with the flate2 dev-dependency: no `gzip` program, and the test
+    // never skips.
+    let data = std::fs::read(fixture("edge_fastq_biopython_example.fastq")).unwrap();
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, &data).unwrap();
+    std::fs::write(&gz, encoder.finish().unwrap()).unwrap();
+    let out = Command::new(bin())
+        .args([gz.to_str().unwrap(), "-", "--output-format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["format"], "fastq");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
