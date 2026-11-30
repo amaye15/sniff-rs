@@ -113,7 +113,8 @@ Pitfalls:
    - Add a `#[cfg(not(feature = "x"))]` stub that says "rebuild with
      --features x".
    - Add the feature to `full`.
-   - Add an entry to `FORMAT_CATALOG`. A test fails when `--help` leaves
+   - Add an entry to `FORMAT_CATALOG`, and a row to `## Supported formats`
+     in `README.md`. Tests fail when `--help` or the README table leaves
      out a format.
    - See `docs/history/14-adding-a-new-format.md`.
 5. **Trust observed values.** A type claim needs a confident signal (a

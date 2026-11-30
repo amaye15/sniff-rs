@@ -87,3 +87,10 @@ anywhere, and every tool and oracle is Rust. Then read your spec.
    - open questions.
 
    Do not claim a step passed unless you ran it and saw it pass.
+
+## Backlog (small items found during phases)
+
+- `FORMAT_CATALOG` says `vcf-variants` is "`--format` only", but a
+  `.vcf` file that starts with `##fileformat=VCF` (or an extensionless
+  file that does) is detected by content. `--list-formats` understates
+  this. The README table already says it correctly. (Found in 0b.)
