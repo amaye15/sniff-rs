@@ -65,15 +65,19 @@ folders). Only `--include`/`--exclude` globs in the config file narrow it.
 
 ## Oracle
 
-`tools/check_gitignore.py`:
-1. Generate 300 random trees (depth up to 5, up to 60 files, names with
+The `gitignore` check in `tools/oracles` (see the executor protocol, step 4). It has two independent references: `git` (run as a subprocess) and
+the `ignore` crate (ripgrep's gitignore matcher, `ignore::WalkBuilder`
+with the global git config off). Where they disagree with each other,
+git wins; list those cases in the history doc.
+1. Generate 300 random trees with a seeded PRNG (depth up to 5, up to 60 files, names with
    dots, spaces, `#`, `!`, brackets, unicode). Put random `.gitignore`
    files at random levels. Write patterns from a grammar that covers every
    rule above, including escapes, trailing spaces, negations under
    excluded directories, and `**` in every position.
 2. `git init` each tree. The expected file set is
    `git -c core.excludesFile=/dev/null ls-files --others --exclude-standard`.
-   This lists the untracked files that are not ignored.
+   This lists the untracked files that are not ignored. The second
+   expected set is what the `ignore` crate's walker yields.
 3. The actual set is the files the graph reads. Add a hidden flag,
    `--list-files`, that prints the walked relative paths, one per line,
    and does nothing else. Keep it out of `--help` and say so in the
@@ -103,4 +107,4 @@ folders). Only `--include`/`--exclude` globs in the config file narrow it.
 ## Docs
 
 - `README.md` graph section, `--help`, `CHANGELOG.md`.
-- `docs/history/35-graph-ignore-files.md`.
+- `docs/history/37-graph-ignore-files.md`.

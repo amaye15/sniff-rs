@@ -43,7 +43,7 @@ so it drifts each time a format is added. `--help` is already guarded by
 - Make the new test fail: remove one row from the table, run the test,
   then restore the row.
 - Run the standard checks in `docs/plans/README.md`. This phase changes
-  no binary output, so `compare_binaries.py` must report 0 differences.
+  no binary output, so `xtask compare` must report 0 differences.
 
 ## Docs
 
@@ -52,7 +52,7 @@ so it drifts each time a format is added. `--help` is already guarded by
 
 ## Also: single-feature build warnings
 
-`python3 -I tools/check_features.py` reports dead-code warnings that
+`xtask features` reports dead-code warnings that
 already exist on `main`, in four single-feature builds:
 - `parquet`: `stream_parquet_rows`;
 - `cjk`: `decode`;
@@ -63,4 +63,4 @@ already exist on `main`, in four single-feature builds:
 Fix each one by gating the item on the features that use it
 (`#[cfg(any(feature = "a", feature = "b"))]`). Use a narrow
 `#[allow(dead_code)]` with a one-line reason only when gating would be
-wrong. At the end, `check_features.py` must report 0 problems.
+wrong. At the end, `xtask features` must report 0 problems.

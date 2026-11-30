@@ -98,20 +98,27 @@ Without the flag, the graph is byte-identical to before.
 
 ## Oracle
 
-- **Python:** `tools/check_symbols_py.py` takes definitions, bases,
-  calls and enclosing scopes from `ast`. Apply the same resolution rules,
-  written independently in the script, to:
-  - 5,000 generated programs;
-  - the standard library;
-  - site-packages (as Phase 2 of the graph roadmap did with
-    `gen_code_access_vectors.py`).
+The oracle is the `symbols` check in `tools/oracles` (see the executor protocol, step 4). It parses every language with real parsers, applies
+the same resolution rules written independently in the oracle, and
+compares the result with sniff-rs's `graph.json`.
+
+- **Python:** use a Rust Python parser: `ruff_python_parser` (from the
+  ruff repository, as a git dependency) or `rustpython-parser`. It gives
+  definitions, bases, calls and enclosing scopes. Inputs:
+  - 5,000 programs that the oracle generates;
+  - the Python standard library and site-packages `.py` files already on
+    this machine, read as data. Running Python is not allowed.
 
   Defines and inherits must match exactly. For calls, report agreement
   and read every difference; each must be a disclosed limit.
-- **JS/TS, Rust, Go, Java:** tree-sitter, with the grammars already used
-  by `tools/gen_code_ts_vectors.py`. Use the same corpora as that tool.
-  Defines must match exactly, apart from cases you list with reasons.
-  Report the calls agreement.
+- **JS/TS, Rust, Go, Java, R:** the `tree-sitter` crate with the official
+  grammar crates (`tree-sitter-javascript`, `tree-sitter-typescript`,
+  `tree-sitter-rust`, `tree-sitter-go`, `tree-sitter-java`,
+  `tree-sitter-r`). Use real source trees on this machine as corpora:
+  the cargo registry under `~/.cargo/registry/src` for Rust, and any
+  `node_modules` or Go and Java sources you find. Defines must match
+  exactly, apart from cases you list with reasons. Report the calls
+  agreement.
 - **Notes and citations:** a generated corpus with planted notes and
   citations, in many comment syntaxes. Exact match.
 - Break one rule and show that each check fails.
@@ -120,4 +127,4 @@ Without the flag, the graph is byte-identical to before.
 
 - README relations table, `--help`, `CHANGELOG.md`, `src/graph.schema.json`
   (new node type and relations).
-- `docs/history/39-code-structure.md`.
+- `docs/history/40-code-structure.md`.

@@ -75,7 +75,7 @@ exact entry points with `grep`; the names below are where to start.
 
 ## Verification
 
-- `compare_binaries.py` must report 0 differences. The fixes are for
+- `xtask compare` must report 0 differences. The fixes are for
   hostile input only, which no committed fixture holds. If a fixture
   output changes, explain why, or undo the change.
 - Run the standard checks in `docs/plans/README.md`.
@@ -84,5 +84,5 @@ exact entry points with `grep`; the names below are where to start.
 ## Docs
 
 - `CHANGELOG.md`, `[Unreleased]` / Fixed: one line per real finding.
-- `docs/history/33-graph-parser-fuzzing.md`: the method, the iteration
+- `docs/history/34-graph-parser-fuzzing.md`: the method, the iteration
   counts, each finding and its fix.

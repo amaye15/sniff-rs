@@ -1,0 +1,14 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not part of the sniff-rs build: the verification helpers every change
+# runs (compare two binaries, sweep for panics, check each feature alone).
+# Run from the repository root:
+#   cargo run --release --manifest-path tools/xtask/Cargo.toml -- <command>
+# std only, so it builds in seconds. See README.md.
+[dependencies]
+
+[workspace]

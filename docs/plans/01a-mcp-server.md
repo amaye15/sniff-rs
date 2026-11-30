@@ -107,7 +107,7 @@ only when a filter is set.
   use (`knowledge_graph::search`, `render_search`, `render_neighbors`,
   ...). Where a `run_*` function both computes and prints, split it into
   a function that returns the rendered string and a thin wrapper that
-  prints. The CLI output must stay byte-identical; `compare_binaries.py`
+  prints. The CLI output must stay byte-identical; `xtask compare`
   checks that.
 - **Text and structure.** Each result has `content: [{type: "text", text:
   <md rendering>}]`. For revisions that support it, it also has
@@ -128,20 +128,24 @@ only when a filter is set.
 
 ## Oracle
 
-1. `tools/check_mcp.py` uses the official MCP Python SDK
-   (`pip install --user mcp`) as the client over stdio. It runs against
+1. The `mcp` check in `tools/oracles` (see the executor protocol, step 4). It uses the official Rust MCP SDK, `rmcp`
+   (github.com/modelcontextprotocol/rust-sdk), as the client: it spawns
+   `sniff-rs mcp <input>` as a child process over stdio. Check the
+   current `rmcp` version and its client and child-process transport API
+   in its docs. Run it against
    `sniff-rs mcp tests/fixtures/edge_knowledge_graph`, against a
    `graph.json` written for it by `sniff-rs graph`, and against
    `edge_graph_code`. For each:
    - `initialize`;
    - `list_tools`: every name is present, and every `inputSchema` is a
-     valid JSON Schema (check with the `jsonschema` package);
+     valid JSON Schema (check with the `jsonschema` crate);
    - every tool with valid arguments: the structured result must equal
      the CLI's `--output-format json` output for the same query, compared
      as parsed JSON;
    - each tool with invalid arguments: `isError` or -32602 as the table
      above says.
-2. A raw-line test in the same script: unknown protocol version,
+2. A raw-line test in the same crate, which writes lines straight to the
+   child's stdin: unknown protocol version,
    malformed JSON, a batch array, an unknown method, a notification
    (no reply), and stdin EOF (exit 0).
 3. Break one expectation and show that the check fails.
@@ -159,7 +163,8 @@ stdin, and read its stdout lines:
 - an unknown method (-32601);
 - EOF exit.
 
-These tests must not need Python.
+These tests must not need the oracle crate or any program other than the
+sniff-rs binary.
 
 ## Docs
 
@@ -170,6 +175,6 @@ These tests must not need Python.
   Check each against that assistant's official docs and cite them in the
   history doc.
 - `CHANGELOG.md`, under `[Unreleased]` / Added.
-- `docs/history/34-mcp-server.md`: the protocol revisions supported, the
+- `docs/history/35-mcp-server.md`: the protocol revisions supported, the
   tools, the oracle results, and what is not covered (no resources, no
   prompts, no HTTP transport).

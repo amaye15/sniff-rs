@@ -102,12 +102,12 @@ markdown block). The text is under 60 lines:
 
 ## Oracle
 
-`tools/check_agent_files.py`. Run every command against a temporary
-project and a temporary `HOME`, then parse each written file with a real
-parser:
-- `json` for JSON;
-- `tomli` (`pip install --user tomli`; python3 here is 3.10) for TOML;
-- `yaml` for front matter.
+The `agent-files` check in `tools/oracles` (see the executor protocol, step 4). Run every command against a temporary project and a temporary
+`HOME`, then parse each written file with an independent parser crate:
+- `serde_json` for JSON (with `preserve_order`, so that key order can be
+  checked);
+- `toml` for TOML;
+- `serde_yaml` (or a maintained fork) for front matter.
 
 Check that:
 - the server entry has the documented shape;

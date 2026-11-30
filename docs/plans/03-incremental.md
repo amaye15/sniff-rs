@@ -96,8 +96,8 @@ each time. That is expected; say so in the docs, and measure it (below).
 
 ## Oracle
 
-`tools/check_incremental.py`:
-1. Make 40 random trees (CSV, JSON, Markdown and text files that name
+The `incremental` check in `tools/oracles` (see the executor protocol, step 4). The cold run (`--no-cache`) is the reference.
+1. Make 40 random trees with a seeded PRNG (CSV, JSON, Markdown and text files that name
    each other, code files, byte-identical copies, same-size files).
 2. Apply 30 random steps to each tree: add, modify (with a modified-time
    bump), delete, rename, add a file whose name another file's text
@@ -106,7 +106,7 @@ each time. That is expected; say so in the docs, and measure it (below).
    `--no-cache` into `B`. `graph.json` and `GRAPH_REPORT.md` must be
    byte-identical.
 4. Check from the summary line that only the expected files were read or
-   re-scanned. Compute the expected set independently in the script.
+   re-scanned. Compute the expected set independently in the oracle.
 5. Break the invariant on purpose (for example, never re-scan for new
    names) and show that the check fails.
 
@@ -116,7 +116,8 @@ tests do.
 
 ## Measure
 
-On `tools/gen_scale.py files OUT 50000`, measure these and put the
+On a 50,000-file tree made by the Rust port of `gen_scale` (Phase 0d,
+`tools/gen-scale`), measure these and put the
 numbers in the history doc:
 - a cold build;
 - a warm build;
@@ -127,4 +128,4 @@ numbers in the history doc:
 
 - README graph section, `--help` (graph and the hook subcommand),
   `CHANGELOG.md`.
-- `docs/history/37-incremental-graph.md`.
+- `docs/history/38-incremental-graph.md`.

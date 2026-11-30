@@ -26,13 +26,12 @@ Mermaid, HTML, SQLite and an Obsidian vault (`--export`, in
   - Draw a legend of the 12 largest communities with their labels.
   - Each node has a `<title>` element with its id, which browsers show
     as a tooltip.
-- **Oracle** (`tools/check_svg.py`):
-  - The file parses with Python's XML parser.
+- **Oracle:** the `exports` check in `tools/oracles` (see the executor protocol, step 4). It checks 6a, 6b and 6c.
+  - The SVG parses with `roxmltree`.
   - Every `<line>` endpoint is a drawn node's centre.
   - There is no NaN or Inf.
   - The node count is as specified.
-  - It renders with headless Chrome, or `rsvg-convert` if installed, to a
-    non-blank PNG.
+  - It renders with `resvg` (a Rust SVG renderer) to a non-blank image.
   - It is byte-identical over 3 runs and at `--jobs 1` and `--jobs 8`.
 
 ## 6b: `--wiki` → a `wiki/` folder
@@ -49,8 +48,9 @@ Mermaid, HTML, SQLite and an Obsidian vault (`--export`, in
 - One page per god node (top 20): its links grouped by relation.
 - Refuse to write into a non-empty folder this tool did not write. Use
   the existing output-folder marker rules, as for the Obsidian vault.
-- **Oracle** (`tools/check_wiki.py`):
-  - Every relative link resolves to a file.
+- **Oracle** (in the `exports` check in `tools/oracles`):
+  - Parse every page with `pulldown-cmark`. Every relative link resolves
+    to a file.
   - Every node appears on exactly one community page.
   - The counts match `graph.json`.
 
@@ -94,4 +94,4 @@ Mermaid, HTML, SQLite and an Obsidian vault (`--export`, in
 ## Docs
 
 - README exports list, `--help`, `CHANGELOG.md`.
-- `docs/history/40-exports-svg-wiki-callflow-neo4j.md`.
+- `docs/history/41-exports-svg-wiki-callflow-neo4j.md`.

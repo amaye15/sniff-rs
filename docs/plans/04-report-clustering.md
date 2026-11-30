@@ -81,16 +81,25 @@ on the refined partition.
   used.
 
 **Oracle:**
-- `tools/check_leiden.py` (`pip install --user networkx python-igraph
-  leidenalg`).
-- On LFR benchmark graphs (`networkx.LFR_benchmark_graph`; 30 graphs,
-  mixing μ from 0.1 to 0.6, n = 250 to 2,000), compare with the ground
-  truth by NMI, for both our Leiden and our Louvain. Also compare our
-  Leiden with `leidenalg` (RBConfiguration at the same resolution).
-- On every graph fixture and on the 50,000-file `gen_scale.py` graph:
-  - every Leiden community must be connected (check with networkx);
+- the `leiden` check in `tools/oracles` (see the executor protocol, step 4). It reads the `graph.json` that sniff-rs writes and recomputes
+  everything itself.
+  - The reference Leiden is an independent Rust implementation from
+    crates.io. Look first for `network_partitions`, the Rust core of
+    graspologic's Leiden. If no maintained one builds, say so, and use
+    the checks below without a reference implementation.
+  - Use `petgraph` for connectivity, and compute modularity in the
+    oracle from its definition.
+- Planted-partition benchmark graphs, made by the oracle with a seeded
+  PRNG: stochastic block models with known communities. Use 30 graphs,
+  with the share of links between communities from 0.1 to 0.6 and n = 250
+  to 2,000. Feed them to sniff-rs as a `--links` file over generated
+  nodes, or by another route the oracle documents. Compare with the
+  ground truth by NMI, for both our Leiden and our Louvain. Also compare
+  with the reference Leiden at the same resolution.
+- On every graph fixture and on the 50,000-file `gen-scale` graph:
+  - every Leiden community must be connected;
   - report how many Louvain communities are disconnected;
-  - modularity, ours against leidenalg's: within 1%, and report the
+  - modularity, ours against the reference's: within 1%, and report the
     numbers.
 - Break the refinement (skip it) and show that the connectivity check
   fails on at least one graph.
@@ -100,7 +109,7 @@ decides whether Leiden becomes the default.
 
 ## Verification
 
-- `compare_binaries.py`: GRAPH_REPORT.md and graph.json gain the new
+- `xtask compare`: GRAPH_REPORT.md and graph.json gain the new
   sections and fields for graph fixtures. Every other output must be
   identical.
 - Unit tests for the ordering in 4.1, the templates in 4.2, the hub
@@ -109,4 +118,4 @@ decides whether Leiden becomes the default.
 ## Docs
 
 - README graph section, `--help`, `CHANGELOG.md`.
-- `docs/history/38-report-and-clustering.md`.
+- `docs/history/39-report-and-clustering.md`.

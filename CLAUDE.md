@@ -33,7 +33,7 @@ cargo test --release --no-default-features         # minimal stable build (CSV/T
 cargo +nightly fmt --check
 cargo +nightly clippy --all-targets -- -D warnings \
   -A clippy::chunks_exact_to_as_chunks -A clippy::len_zero -A clippy::question_mark   # the CI lint
-python3 -I tools/check_features.py                 # every feature builds alone with no warnings
+cargo run -q --release --manifest-path tools/xtask/Cargo.toml -- features   # every feature builds alone, no warnings
 ```
 
 Pitfalls:
@@ -41,8 +41,9 @@ Pitfalls:
 - `target/release/sniff-rs` is the binary of whichever build ran last. The
   minimal test build replaces the full one. Rebuild the full binary before
   you run a sweep.
-- `python3` here is 3.10, which has no `tomllib`. Check for an oracle's
-  Python package with `python3 -c "import x"` before you depend on it.
+- A tool crate under `tools/` has its own `Cargo.lock` and `target/`.
+  The first build of an oracle crate with heavy dependencies takes
+  minutes.
 - The full build compiles in about 10 s. A clean `cargo test` also
   compiles the dev-dependency oracles (`arrow`, `parquet`, and others),
   which takes several minutes.
@@ -87,8 +88,15 @@ Pitfalls:
     `#[cfg(test)] mod tests` block inside their own file.
 - `tests/integration.rs` runs the compiled binary against
   `tests/fixtures/` (745 entries).
-- `tools/` holds the oracle and fixture generators (Python), plus
-  `compare_binaries.py`, `sweep_fixtures.py` and `check_features.py`.
+- `tools/` holds standalone Rust crates that are not part of the sniff-rs
+  build, each with its own `Cargo.toml` and `[workspace]`:
+  - `tools/xtask` holds the verification helpers `compare`, `sweep` and
+    `features` (see its README).
+  - `tools/oracles` holds the independent checks, one subcommand per
+    check (`cargo run --release --manifest-path tools/oracles/Cargo.toml -- <check>`).
+  - `tools/gen_*` crates generate tables and fixtures.
+  - Older Python scripts are still in `tools/`. Do not run them, change
+    them or add to them; they are being replaced (`docs/plans/00d-no-python.md`).
 - `docs/history/` holds the full design and verification record, one file
   per topic (index below). `docs/plans/` holds specs for work in progress.
 
@@ -125,20 +133,31 @@ Pitfalls:
 10. **Privacy.** The real test corpus at `~/Downloads/test-case` is
     personal. Report only aggregates. Never print, log, commit or quote
     its paths or contents.
+11. **No Python. Everything is Rust:** the product, the tests, the tools,
+    the oracles, the fixture generators, and the CI and release scripts.
+    - An oracle is a Rust crate under `tools/` that uses an independent
+      Rust crate (for example `rmcp`, `ignore` or `tree-sitter`), or that
+      runs a real program that is not Python (`git`, `sqlite3`, a
+      database server).
+    - Where no independent implementation exists in Rust, check against
+      expected results written by hand from the specification.
+    - The only `.py` files allowed are test inputs that the Python code
+      reader parses (`tests/fixtures/edge_graph_code`).
 
 ## How to verify a change
 
 All of these are required before a branch merges:
 
-1. **Oracle.** Use an independent implementation: a Python library, a real
-   tool, a server, or the reference crate as a dev-dependency. It must
+1. **Oracle.** Use an independent implementation (see rule 11). It must
    agree with the change on generated inputs and on real files.
-   - Commit the generator or checker in `tools/`.
+   - Add it as a check (a subcommand and a module) in the `tools/oracles`
+     crate. It runs the sniff-rs binary as a subprocess, so it is not a
+     dependency of sniff-rs.
    - Show that the oracle can fail: break one expectation and watch it
      fail.
 2. **Baseline.** Before you change code, build the binary from `main` and
    copy it out of `target/`. After the change, run:
-   `python3 -I tools/compare_binaries.py OLD NEW tests/fixtures`.
+   `cargo run -q --release --manifest-path tools/xtask/Cargo.toml -- compare OLD NEW tests/fixtures`.
    Every difference it reports must be intended.
 3. **Tests.**
    - Put unit tests next to the code.
@@ -149,8 +168,8 @@ All of these are required before a branch merges:
 4. **Hostile input.** For a new parser, run bit-flip and truncation fuzzing
    in a debug build, which has overflow checks on. Zero panics allowed.
 5. **Builds.** Both test builds pass. `fmt` passes. The CI lint passes.
-   `tools/check_features.py` passes. `tools/sweep_fixtures.py` reports
-   zero problems.
+   `xtask features` reports zero problems, and so does
+   `xtask sweep target/release/sniff-rs tests/fixtures`.
 6. **Clippy.** Allow no new findings. Fix them; do not add `allow`s.
 
 ## Docs for a change
