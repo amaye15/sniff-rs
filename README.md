@@ -4,14 +4,30 @@ Profile a data file and produce a data dictionary — one row per column:
 what type the data actually is, what type it *should* be, missing %,
 sample values, and why.
 
-Reads CSV, TSV, JSON, JSON Lines, Parquet, Arrow IPC/Feather, Avro, Excel,
-SQLite, MessagePack, TOML, YAML, CBOR, INI, XML, fixed-width text, NumPy,
-Common/Combined access logs, RFC 3164/5424 syslog, dBase, Stata, SAS7BDAT,
-SAS Transport (.xpt), SPSS, ORC, BSON, plist, JSON5/JSONC, HAR, GeoJSON, MBOX, vCard, iCalendar,
-Jupyter notebooks, and PDF page text — any of them inside a gzip, zstd,
-bzip2, xz, brotli, LZ4, zip or tar wrapper (`data.tar.gz` works), in UTF-8,
-UTF-16/32, a single-byte code page, or Shift-JIS/EUC/GBK/Big5 (`--encoding`) — plus Delta Lake and
-Iceberg tables.
+Reads about 50 formats. [Supported formats](#supported-formats) lists each
+one with its file extensions and its Cargo feature, and
+`sniff-rs --list-formats` prints the same list for your build. The groups
+are:
+
+- **Tables and text:** CSV, TSV, JSON, JSON Lines, JSON5/JSONC, GeoJSON,
+  fixed-width text, TOML, YAML, INI, XML (and RSS, Atom, GPX, KML and other
+  XML types), Markdown tables and HTML tables.
+- **Columnar and binary:** Parquet, Arrow IPC/Feather, ORC, Avro,
+  MessagePack, CBOR, BSON, NumPy (`.npy`, `.npz`) and plist.
+- **Databases and spreadsheets:** SQLite (also GeoPackage and MBTiles),
+  Excel and OpenDocument workbooks, dBase, and Delta Lake and Iceberg
+  tables.
+- **Statistics and science:** Stata, SAS7BDAT, SAS Transport (`.xpt`),
+  SPSS, R data (`.rds`, `.rda`), Weka ARFF, NetCDF, HDF5 and MATLAB v7.3.
+- **Genomics:** VCF, BED, GFF/GTF, FASTA, FASTQ and SAM.
+- **Logs and web:** Common and Combined access logs, RFC 3164/5424 syslog
+  (both with `--format`), and HAR.
+- **Documents and messages:** PDF page text, Jupyter notebooks, mail
+  (MBOX, `.eml`, `.msg`), vCard and iCalendar.
+
+Any of them can sit inside a gzip, zstd, bzip2, xz, brotli, LZ4, zip or tar
+wrapper (`data.tar.gz` works). Text can be in UTF-8, UTF-16/32, a
+single-byte code page, or Shift-JIS/EUC/GBK/Big5 (`--encoding`).
 Writes Markdown, rich JSON, JSON-Schema, or a runnable SQL script; nested
 data (arrays of objects, maps) becomes child tables keyed to the parent row.
 `sniff-rs diff` compares two dictionaries (or two raw files) and flags
@@ -170,3 +186,82 @@ sniff-rs diff old.json new.json
 ```
 
 `sniff-rs --help` documents every flag. `CHANGELOG.md` tracks releases.
+
+## Supported formats
+
+Each row is one format. The first column is the `--format` name. Delta Lake
+and Iceberg have no `--format` name: they are directories. "Feature" is the
+Cargo feature that the format needs. "always" means every build has it. The
+default build has every feature. `sniff-rs --list-formats` prints this
+table for the binary you run, and `--output-format json` makes it
+machine-readable.
+
+| Format | Detected from | Feature |
+|---|---|---|
+| `csv` | `.csv`, `.psv`, `.tab` | always |
+| `tsv` | `.tsv` | always |
+| `json` | `.json`, `.jsonl`, `.ndjson`, `.ldjson`, `.jsonlines` | always |
+| `parquet` | `.parquet`, `.pqt`, `.parq` | `parquet` |
+| `arrow` | `.arrow`, `.feather`, `.arrows` | `parquet` |
+| `avro` | `.avro` | `avro` |
+| `xlsx` | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xlam`, `.xls`, `.xlsb`, `.ods` | `xlsx` |
+| `sqlite` | `.db`, `.sqlite`, `.sqlite3`, `.db3`, `.s3db`, `.sl3`, `.gpkg`, `.mbtiles` | `sqlite` |
+| `msgpack` | `.msgpack`, `.mp` | `msgpack` |
+| `toml` | `.toml` | `toml` |
+| `yaml` | `.yaml`, `.yml` | `yaml` |
+| `cbor` | `.cbor` | `cbor` |
+| `ini` | `.ini` | `ini` |
+| `xml` | `.xml`, `.rss`, `.atom`, `.gpx`, `.kml`, `.tcx`, `.xsd`, `.xslt`, `.wsdl`, `.rdf`, `.opml`, `.xliff` | `xml` |
+| `fixed-width` | `--format` only | always |
+| `npy` | `.npy` | `npy` |
+| `npz` | `.npz` | `npy` |
+| `common-log` | `--format` only | `weblog` |
+| `combined-log` | `--format` only | `weblog` |
+| `syslog` | `--format` only | `syslog` |
+| `syslog5424` | `--format` only | `syslog` |
+| `dbase` | `.dbf` | `dbase` |
+| `stata` | `.dta` | `stata` |
+| `sas7bdat` | `.sas7bdat` | `sas7bdat` |
+| `xport` | `.xpt`, `.xport` | `xport` |
+| `spss` | `.sav`, `.zsav` | `spss` |
+| `orc` | `.orc` | `orc` |
+| `bson` | `.bson` | `bson` |
+| `plist` | `.plist` | `plist` |
+| `json5` | `.json5`, `.jsonc` | `json5` |
+| `har` | `.har` | `har` |
+| `geojson` | `.geojson` | `geojson` |
+| `mbox` | `.mbox`, `.eml`, `.msg` | `mbox` |
+| `vcard` | `.vcf` | `vcard` |
+| `vcf-variants` | by content (a `.vcf` file that starts with `##fileformat=VCF`), or `--format` | always |
+| `bed` | `.bed` | always |
+| `gff` | `.gff`, `.gff3`, `.gtf` | always |
+| `fasta` | `.fa`, `.fasta`, `.fna`, `.faa`, `.ffn`, `.frn`, `.fas`, `.fsa` | always |
+| `fastq` | `.fq`, `.fastq` | always |
+| `rdata` | `.rds`, `.rda`, `.rdata` | `rdata` |
+| `html` | `.html`, `.htm`, `.xhtml` | `html` |
+| `markdown` | `.md`, `.markdown`, `.mdown`, `.mkd` | `markdown` |
+| `netcdf` | `.nc`, `.cdf`, `.netcdf` | `netcdf` |
+| `hdf5` | `.h5`, `.hdf5`, `.hdf`, `.he5`, `.mat` | `hdf5` |
+| `arff` | `.arff` | always |
+| `sam` | `.sam` | always |
+| `icalendar` | `.ics` | `icalendar` |
+| `ipynb` | `.ipynb` | `ipynb` |
+| `pdf` | `.pdf` | `pdf` |
+| `delta` | directory | `delta` |
+| `iceberg` | directory | `iceberg` |
+
+### Containers
+
+A container wraps one file or an archive of files. A container can sit
+inside another container, so `data.csv.gz` and `data.tar.gz` both work.
+
+| Container | Detected from | Feature |
+|---|---|---|
+| `gzip` | `.gz`, `.gzip`, `.tgz` | always |
+| `zstd` | `.zst`, `.zstd` | `zstd` |
+| `zip` | `.zip` | always |
+| `tar` | `.tar`, `.tgz`, `.tbz2`, `.tbz`, `.txz` | always |
+| `brotli` | `.br` | `parquet` |
+| `lz4` | `.lz4` | `parquet` |
+| `bzip2` | `.bz2`, `.tbz2`, `.tbz` | always |
+| `xz` | `.xz`, `.txz` | always |

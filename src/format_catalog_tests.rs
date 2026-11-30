@@ -39,6 +39,76 @@ fn help_text_mentions_every_catalog_format() {
     }
 }
 
+/// The README, read at compile time, so the two tests below check the
+/// file that ships with the crate.
+const README: &str = include_str!("../README.md");
+
+/// The first cell of every table row under the README heading line
+/// `heading` (for example `## Supported formats`), up to the next heading
+/// of any level. Lines inside a code fence are not rows.
+fn readme_table_first_cells(heading: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut in_section = false;
+    let mut in_fence = false;
+    for line in README.lines() {
+        if line.starts_with("```") {
+            in_fence = !in_fence;
+        } else if in_fence {
+            continue;
+        } else if line.starts_with('#') {
+            in_section = line.trim_end() == heading;
+        } else if in_section {
+            if let Some(row) = line.trim().strip_prefix('|') {
+                let first = row.split('|').next().unwrap_or("");
+                cells.push(first.trim().to_string());
+            }
+        }
+    }
+    cells
+}
+
+/// Checks both directions between a README table and a list of names:
+/// every name has a row whose first cell is exactly `` `name` ``, and
+/// every row names something in the list. A row that is not in backticks
+/// (the header and the `---` rule) is not a name.
+fn check_readme_table(heading: &str, what: &str, names: &[&str]) {
+    let cells = readme_table_first_cells(heading);
+    for name in names {
+        assert!(
+            cells.iter().any(|c| *c == format!("`{name}`")),
+            "README.md has no row for the {what} `{name}` under {heading:?} - add a row \
+             | `{name}` | <extensions> | <feature> | there (`sniff-rs --list-formats` \
+             prints the extensions and the feature)"
+        );
+    }
+    for cell in &cells {
+        if let Some(name) = cell.strip_prefix('`').and_then(|c| c.strip_suffix('`')) {
+            assert!(
+                names.contains(&name),
+                "README.md has a row for `{name}` under {heading:?}, but the {what} \
+                 catalog has no such entry - remove or rename the row"
+            );
+        }
+    }
+}
+
+/// Guards the README the way `help_text_mentions_every_catalog_format`
+/// guards `--help`: the "Supported formats" table must have one row for
+/// every `FORMAT_CATALOG` entry, and no row for anything else.
+#[test]
+fn readme_lists_every_catalog_format() {
+    let names: Vec<&str> = FORMAT_CATALOG.iter().map(|f| f.name).collect();
+    check_readme_table("## Supported formats", "format", &names);
+}
+
+/// The same guard for the container (wrapper) table, against
+/// `CONTAINER_CATALOG`, the list that `--list-formats` prints.
+#[test]
+fn readme_lists_every_catalog_container() {
+    let names: Vec<&str> = CONTAINER_CATALOG.iter().map(|c| c.name).collect();
+    check_readme_table("### Containers", "container", &names);
+}
+
 #[test]
 fn join_with_oxford_or_handles_every_list_length() {
     assert_eq!(join_with_oxford_or(&[]), "");

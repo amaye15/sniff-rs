@@ -4,6 +4,16 @@ All notable changes to sniff-rs are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- README lists every format. A new "Supported formats" section has one row
+  for each format and each container, and the opening paragraph names the
+  formats that were missing. Two unit tests
+  (`readme_lists_every_catalog_format` and
+  `readme_lists_every_catalog_container`) fail when a row is missing or
+  has no matching catalog entry.
+
 ## [0.1.0] - 2026-10-11
 
 First release. The sections below are everything in it: CSV/TSV/JSON/JSONL
