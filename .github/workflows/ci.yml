@@ -44,6 +44,10 @@ jobs:
       # chunks_exact_to_as_chunks x5, len_zero, question_mark. Everything
       # else is still denied, so new lints fail CI.
       - run: cargo clippy --all-targets -- -D warnings -A clippy::chunks_exact_to_as_chunks -A clippy::len_zero -A clippy::question_mark
+      # The verification helpers (a separate crate; see tools/xtask/README.md).
+      - run: cargo fmt --check --manifest-path tools/xtask/Cargo.toml
+      - run: cargo clippy --manifest-path tools/xtask/Cargo.toml -- -D warnings
+      - run: cargo test --manifest-path tools/xtask/Cargo.toml
 
   test:
     runs-on: ${{ matrix.os }}
