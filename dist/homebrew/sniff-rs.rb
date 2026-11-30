@@ -1,8 +1,9 @@
 # Draft Homebrew formula for sniff-rs.
 #
 # A template, not used from this repo directly: the release workflow's
-# `homebrew` job renders it (render.py fills in the version and the four
-# sha256 values from that release's archives) and pushes the result to
+# `homebrew` job renders it (`xtask homebrew` in tools/xtask fills in the
+# version and the four sha256 values from that release's archives) and
+# pushes the result to
 # amaye15/homebrew-sniff-rs/Formula/sniff-rs.rb. Asset names come from
 # .github/workflows/release.yml - the two must stay in sync.
 class SniffRs < Formula

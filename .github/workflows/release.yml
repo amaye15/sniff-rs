@@ -168,12 +168,18 @@ jobs:
         with:
           path: dist-assets
           merge-multiple: true
+      # The formula renderer is `xtask homebrew` (tools/xtask): std-only
+      # Rust, so it builds in seconds on the stable toolchain.
+      - uses: dtolnay/rust-toolchain@master
+        if: env.TAP_TOKEN != ''
+        with:
+          toolchain: stable
       - name: Render and push formula
         if: env.TAP_TOKEN != ''
         run: |
           version="${GITHUB_REF#refs/tags/v}"
           cd dist-assets && sha256sum sniff-rs-*.tar.gz > sums.txt && cd ..
-          python3 dist/homebrew/render.py "$version" dist-assets/sums.txt > sniff-rs.rb
+          cargo run -q --release --manifest-path tools/xtask/Cargo.toml -- homebrew "$version" dist-assets/sums.txt > sniff-rs.rb
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/amaye15/homebrew-sniff-rs.git" tap
           mkdir -p tap/Formula && cp sniff-rs.rb tap/Formula/sniff-rs.rb
           cd tap

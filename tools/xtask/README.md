@@ -9,6 +9,7 @@ $X compare OLD_BINARY NEW_BINARY tests/fixtures   # every difference must be int
 $X sweep   BINARY tests/fixtures                  # 0 problems required
 $X features                                       # every feature builds alone, no warnings
 $X features pdf xlsx                              # only these features
+$X homebrew VERSION SUMS_FILE                     # the Homebrew formula for a release, on stdout
 ```
 
 - `compare` runs both binaries on every fixture in the five output modes
@@ -26,6 +27,10 @@ $X features pdf xlsx                              # only these features
   --features <f>` for each feature in `Cargo.toml` except `default` and
   `full`, and reports any warning or failure. Set `XTASK_TOOLCHAIN` to
   use a toolchain other than `nightly`.
+- `homebrew` renders `dist/homebrew/sniff-rs.rb` for one release. SUMS_FILE is
+  the output of `sha256sum` on the four `.tar.gz` archives. The command
+  sets the version and each `sha256`. It fails when an archive has no
+  checksum. The release workflow runs it.
 - `--jobs N` sets the number of parallel runs for `compare` and `sweep`.
   The default is the number of CPUs.
 

@@ -3,6 +3,9 @@
 //!   xtask compare OLD NEW FIXTURES [--jobs N]   old vs new binary on every fixture
 //!   xtask sweep BINARY FIXTURES [--jobs N]      panics, crashes and timeouts
 //!   xtask features [NAME...]                   each Cargo feature builds alone
+//!   xtask homebrew VERSION SUMS_FILE           render the Homebrew formula for a release
+
+mod homebrew;
 
 use std::env;
 use std::fs;
@@ -42,9 +45,10 @@ fn main() -> ExitCode {
         Some("compare") => compare(&args[1..]),
         Some("sweep") => sweep(&args[1..]),
         Some("features") => features(&args[1..]),
+        Some("homebrew") => homebrew::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage:\n  xtask compare OLD NEW FIXTURES [--jobs N]\n  xtask sweep BINARY FIXTURES [--jobs N]\n  xtask features [NAME...]"
+                "usage:\n  xtask compare OLD NEW FIXTURES [--jobs N]\n  xtask sweep BINARY FIXTURES [--jobs N]\n  xtask features [NAME...]\n  xtask homebrew VERSION SUMS_FILE"
             );
             return ExitCode::from(2);
         }
@@ -522,7 +526,7 @@ mod tests {
     #[test]
     fn diagnostics_are_recognized() {
         assert!(is_diagnostic("src/lib.rs:12:5: warning: unused variable"));
-        assert!(is_diagnostic("src/a b.rs:1:1: error: x") == false);
+        assert!(!is_diagnostic("src/a b.rs:1:1: error: x"));
         assert!(is_diagnostic("C:\\x\\src\\lib.rs:3:9: warning: y"));
         assert!(!is_diagnostic(
             "warning: `sniff-rs` (lib) generated 1 warning"
