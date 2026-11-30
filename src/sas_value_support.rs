@@ -58,11 +58,13 @@ pub(crate) fn classify_format_name(name: &str) -> NumericKind {
 /// `DATE9.`, `COMMA12.2`): everything before the width and decimals.
 /// A trailing digit run is the width here, because this form is only
 /// ever a full format specification, never a bare name.
+#[cfg(feature = "xport")]
 pub(crate) fn format_spec_name(spec: &str) -> &str {
     spec.trim()
         .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
 }
 
+#[cfg(feature = "xport")]
 pub(crate) fn kind_label(kind: NumericKind) -> &'static str {
     match kind {
         NumericKind::Float => "f64",

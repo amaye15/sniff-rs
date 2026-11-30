@@ -4192,6 +4192,7 @@ pub(crate) fn top_level_field_ids(path: &Path) -> Result<Vec<(String, Option<i32
     Ok(out)
 }
 
+#[cfg(any(feature = "delta", feature = "iceberg"))]
 pub(crate) fn stream_parquet_rows(
     path: &Path,
     nrows: Option<usize>,

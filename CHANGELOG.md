@@ -13,6 +13,9 @@ All notable changes to sniff-rs are documented here. Format follows
   (`readme_lists_every_catalog_format` and
   `readme_lists_every_catalog_container`) fail when a row is missing or
   has no matching catalog entry.
+- The `parquet`, `cjk`, `sas7bdat` and `markdown` features each build alone
+  with no dead-code warning. An item that only other features use is now
+  compiled only with those features.
 
 ## [0.1.0] - 2026-10-11
 

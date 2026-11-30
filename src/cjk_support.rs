@@ -455,6 +455,13 @@ impl Decoder {
 }
 
 /// Decodes a whole byte string.
+#[cfg(any(
+    test,
+    feature = "dbase",
+    feature = "mbox",
+    feature = "sas7bdat",
+    feature = "xlsx"
+))]
 pub(crate) fn decode(enc: CjkEncoding, bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     let mut d = Decoder::new(enc);

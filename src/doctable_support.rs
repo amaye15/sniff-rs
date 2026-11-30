@@ -2,12 +2,16 @@ use super::*;
 
 /// How many columns or table cells one document may claim; a hostile
 /// `colspan`/`rowspan` can otherwise ask for billions of cells.
+#[cfg(feature = "html")]
 const MAX_COLUMNS: usize = 4096;
+#[cfg(feature = "html")]
 const MAX_SPAN: usize = 1000;
 /// Cells a document's `colspan`/`rowspan` may add beyond one per source
 /// cell, and how deep tables may nest: bounds that stop a few kilobytes of
 /// markup from claiming gigabytes.
+#[cfg(feature = "html")]
 const SPAN_BUDGET: usize = 4_000_000;
+#[cfg(feature = "html")]
 const MAX_TABLE_DEPTH: usize = 256;
 /// Names longer than this are cut.
 const MAX_NAME_CHARS: usize = 60;
@@ -27,6 +31,7 @@ pub(super) struct ParsedTable {
 }
 
 /// Collapses runs of whitespace (a no-break space counts) to one space.
+#[cfg(feature = "html")]
 fn push_text(out: &mut String, text: &str) {
     for c in text.chars() {
         if c.is_whitespace() || c == '\u{a0}' {
@@ -86,6 +91,7 @@ pub(super) fn name_tables(tables: Vec<RawTable>, stem: &str) -> Vec<ParsedTable>
 // ---- HTML ----
 
 /// HTML 4.01's 252 named character references plus `apos`, sorted for binary search.
+#[cfg(feature = "html")]
 const ENTITIES: &[(&str, u32)] = &[
     ("AElig", 198),
     ("Aacute", 193),
