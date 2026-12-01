@@ -19,6 +19,17 @@ All notable changes to sniff-rs are documented here. Format follows
   only (the new one is `flate2`). CI installs no Python. The shipped binary
   and its output are unchanged: `xtask compare` reports no difference on
   any fixture.
+- The vector files and the fixture folders that Python scripts made now
+  come from a new Rust crate, `tools/oracles`. Each generator draws the
+  inputs that the Python script drew and takes the answers from an
+  independent Rust library (`regex`, `mail-parser`, `sqlparser`, the Ruff
+  parser, `tree-sitter` and others, or real PostgreSQL and MySQL servers).
+  Thirteen Python scripts are deleted. Four vector files are byte for byte
+  what they were. `sql_table_vectors.jsonl` has 48 other statements (the
+  48 that `sqlparser`, PostgreSQL and MySQL all reject), and
+  `people_vectors.jsonl` and `ddl_vectors.jsonl` are drawn again. The CI
+  `tools` job runs `fmt`, `clippy` and the tests of the crate. The shipped
+  binary and its output are unchanged.
 
 ### Fixed
 - `brew install` works. The tap repository did not exist, and the formula

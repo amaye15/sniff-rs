@@ -218,3 +218,196 @@ All of these ran on the branch, after the last code change:
 - The sixth test in the spec list was not a `python()` user. A different
   test (`fastq_gz_reads_through_the_wrapper`, which ran `gzip`) took its
   place.
+
+## Part 0d-2: vector and fixture generators
+
+### What changed
+
+- A new crate, `tools/oracles`, holds thirteen ports. Its README lists each
+  check, how to run it and what it needs. The crate is separate from the
+  sniff-rs build and has its own `Cargo.lock`.
+- Nine ports write **vector files** (files that a unit test reads). Three of
+  them write the vectors of a folder of real files. Two of the three
+  (`code-vectors` and `code-ts-vectors`) write only that.
+- Four ports write **fixture folders**: `edge_graph_audio`,
+  `edge_graph_images`, `edge_graph_geotime` and the `edge_msg_*.msg` files.
+- Thirteen Python scripts are deleted: `gen_regex_vectors.py`,
+  `gen_address_vectors.py`, `gen_people_vectors.py`, `gen_cjk_vectors.py`,
+  `gen_code_vectors.py`, `gen_code_access_vectors.py`,
+  `gen_code_ts_vectors.py`, `gen_sql_vectors.py`, `gen_ddl_vectors.py`,
+  `make_audio_fixtures.py`, `make_image_fixtures.py`,
+  `make_geotime_fixtures.py` and `make_msg.py`. The compiled file
+  `tools/__pycache__/gen_ddl_vectors.cpython-310.pyc` is deleted with them.
+- The CI `tools` job runs `cargo fmt --check`, `cargo clippy --all-targets
+  -D warnings` and `cargo test` for the crate. The tests need no server and
+  no network beyond crates.io.
+- Comments in the unit tests name the new generators. No test is renamed,
+  weakened or removed. The `sniff-rs` binary did not change: `xtask
+  compare` reports no difference on any fixture (numbers below).
+
+### How the vector ports work
+
+The old scripts drew their inputs from Python's `random` module. The file
+`tools/oracles/src/pyrandom.rs` reproduces that generator (MT19937 with
+`init_by_array`, `random`, `randint`, `choice` and `sample`). Unit tests pin
+it to known values. So each port draws the inputs that its script drew. For
+a committed file the check is then exact: the port draws the same patterns,
+texts, statements or programs, asks the independent library, and compares
+its answer with the answer in the file. Each check has a `compare`
+subcommand that does this. The unit test
+`committed_vector_files_are_the_generators_output` checks that each
+committed file equals its generator's output byte for byte.
+
+Two seeds were not the defaults of the old scripts. The address file was
+drawn with seed 17 (the script default was 3), and the SQL file with seed 11
+(the script default was 7). The port found each one by trying seeds until
+the first value matched. After that, every value of the file matched.
+
+### Results for the vector files
+
+| Script | Rust source of truth | Vectors | Result of the comparison |
+|---|---|---|---|
+| `gen_regex_vectors.py` | `regex` crate, ASCII mode (`regex::bytes`, `(?-u)`) | 3,000 | The port draws the same pattern and text for all 3,000. The spans agree on 3,000. The file is byte for byte the same. |
+| `gen_address_vectors.py` | `mail-parser` | 1,500 | The verdicts agree on 1,500 of 1,500. The file is byte for byte the same. Python dropped no value that the port keeps. |
+| `gen_cjk_vectors.py` | `unicode_names2` (names) and `unicode-general-category` (letters) | 600 | The terms agree on 600 of 600. The file is byte for byte the same. |
+| `gen_code_access_vectors.py` (generated programs) | `ruff_python_parser`, with the analysis written again over its tree | 668 programs | The accesses agree on 668 of 668. The file is byte for byte the same. The parser rejects no program that Python accepted, and reads none that Python rejected. |
+| `gen_sql_vectors.py` | `sqlparser` | 1,500 | The tables agree on 1,452. `sqlparser` cannot parse the other 48. See below. |
+| `gen_people_vectors.py` | `mail-builder` and `icalendar` write; `mail-parser` and the `ical` crate read | 240 | The texts cannot be drawn again (see below). The oracles read the 240 committed texts and agree on all: mbox 80, vcard 80, ical 80. |
+| `gen_ddl_vectors.py` | real PostgreSQL 17.11 and MySQL 26.7.0 servers, run with `psql`, `pg_dump`, `mysql` and `mysqldump` | 40 (20 seeds, 2 dialects) | The schemas drawn are the committed ones. The catalogs are equal on 40 of 40. The dumps are equal on 40 of 40 after the masks below. |
+| `gen_code_vectors.py` (Python imports) | `ruff_python_parser` | no committed file | See the corpus runs below. |
+| `gen_code_ts_vectors.py` | `tree-sitter` 0.27 and the JavaScript, Rust, Java and Go grammar crates | no committed file | See the corpus runs below. |
+
+**The 48 SQL statements.** In all 48, `ORDER BY` or `LIMIT` comes before
+`UNION`, `INTERSECT` or `EXCEPT`. `sqlglot` accepted them. `sqlparser` does
+not. A real server does not either. The 48 statements were sent to real
+servers (`oracles sql-vectors unparsable` writes them as two scripts):
+PostgreSQL 17.11 returned a syntax error for 37 of 37, and MySQL 26.7.0
+returned error 1064 for 11 of 11 (one `CREATE VIEW` stopped with "No database
+selected" until a database was selected). So these are real differences
+between the libraries, and `sqlglot` was the lenient one. The statements are
+not valid SQL, so the committed file does not keep them. The generator drops
+a statement that the oracle cannot parse, as the old script did. The new file
+has the 1,452 old statements and the 48 that follow them in the same draw.
+The test `sql_tables_match_sqlglot_on_generated_statements` passes on the new
+file without a change.
+
+**The people vectors.** The old script drew its pool of 14 people before it
+seeded its generator, so the pool came from the operating system and cannot
+be drawn again. The port compares in another way: the Rust oracles read the
+committed texts, and the people that they find are the people in the file.
+For the file to be made again, the port draws its pool from the seed. The new
+file has 240 vectors (80 of each kind), and the mbox, vCard and iCalendar
+texts are written by Rust libraries. The test
+`people_in_mail_contacts_and_calendars_match_python` passes on it. The writer
+of the vCards is the port itself, because a vCard is a few content lines. The
+port checks that the `ical` parser reads each vCard as the generator meant.
+Two port faults were found and fixed on the way: `mail-builder` leaves the
+last line of a message without a line break, and `icalendar` stamps an event
+with the current time unless the port sets `DTSTAMP`.
+
+**The DDL vectors.** The old script named a MySQL foreign key with Python's
+`hash()`, which changes from one run to the next, and `pg_dump` and
+`mysqldump` write tokens that change from one run to the next. So the file
+cannot be made again byte for byte, and `compare` masks these: the
+`\restrict` and `\unrestrict` tokens of `pg_dump`, the `GTID_PURGED` line and
+the date line of `mysqldump`, and the number in the name of a MySQL
+constraint (the port uses a fixed hash). The servers were throwaway servers
+in a temporary folder. The file is made again from them. A larger run (100
+seeds, 200 vectors) also passes the ignored test
+`dumps_match_the_servers_catalogs_on_a_corpus`.
+
+### Corpus runs (the vectors that have no committed file)
+
+These ports write a vector file for a folder of real files. The ignored unit
+tests read them.
+
+| Port | Corpus | Result |
+|---|---|---|
+| `code-vectors files` | the Python 3.9 standard library, 1,446 files | The parser reads 1,440 and rejects 6. `python_imports_match_ast_on_a_corpus`: 1,440 files checked, 0 differ. |
+| `code-access-vectors files` | the same 1,446 files | 1,440 written. `python_accesses_match_ast_on_a_corpus`: 1,440 files checked, missing 0, extra 0. |
+| `code-ts-vectors files` | the npm folder of Homebrew (853 JavaScript files), the protobuf examples (2 Java, 1 Go) and this repository (41 Rust files) | 897 written. `tree_sitter_vectors_match_on_a_corpus`: 856 files checked, 0 differ. |
+
+The old scripts' numbers for these runs are not in the history, so there is
+no Python number to put beside these.
+
+### Fixture folders
+
+The committed folders are not replaced, because the tests state values that
+depend on their bytes. Each `compare` generates into a scratch folder and
+checks the content.
+
+| Folder | Writer | Result |
+|---|---|---|
+| `edge_msg_*.msg` (3 files) | `cfb` (compound file, 512-byte sectors) | `msg_parser`, an independent MAPI reader, reads from each generated file the subject, body, sender and recipients of the table. It reads the same from the committed file. `sniff-rs` gives the same JSON profile for both files, and the same 16 `involves` links for `graph --people`. |
+| `edge_graph_geotime/` (11 files) | text written by the tool; `little_exif`, `lopdf`, `mail-builder` | The GPX, KML, GeoJSON, CSV, calendar and note are byte for byte the committed files. `gpx`, `geojson`, `kamadak-exif`, `mail-parser` and `lopdf` read the generated files with no problem: 12 points, the GPS positions within 0.0001 degree, the dates of the photos, the three mail dates (06-01, 06-01, 06-02) and the PDF date. `sniff-rs graph --geo --timeline` gives the same 13 `near` links, with the same evidence. |
+| `edge_graph_images/` (9 files) | `image` (PNG, JPEG), `jpeg-encoder` (progressive JPEG), a hand-written Adam7 writer | Every file has the committed name, format and size. `flat.png` has the same pixels. The `png` crate reads the Adam7 file back to exactly the pixels of the scene. The JPEG at quality 75 has a mean error of 1.09 of 255 against the scene, and the progressive JPEG 1.75 (it has an SOF2 marker). The half-size PNG equals a Lanczos resize of the scene. `sniff-rs graph` gives the same 16 links (14 `looks_like`, 1 `duplicate_of`, 1 `same_name`). |
+| `edge_graph_audio/` (9 files) | hand-written MP3, FLAC, Opus and AAC frames; `lofty` for the tags | `lofty` reads the artist and album of the table from each file, and reads the same from the committed file. `symphonia` decodes the MP3, FLAC, Vorbis and AAC clips to silence (peak 0.000000). The `ogg` crate reads the 17 packets of the Opus clip and checks each CRC. `sniff-rs graph` gives the same 16 `metadata` links, with the same evidence. |
+
+Two things differ from the committed folders, and the tests do not depend on
+either:
+
+- The pictures. The old script drew the scene with NumPy's random generator.
+  The port draws a scene of the same kind with its own generator, and it
+  chooses the scene as the old script did (a hash with 24 to 40 of its 64
+  bits set, and a second picture at a distance of at least 20). So the
+  pixels of `scene.png`, `other.png`, `icon.png` and the copies of the scene
+  are not the committed pixels. The relations that the tests state are the
+  same.
+- The Vorbis clip. A Vorbis setup header cannot be written by hand in a few
+  lines. The file `tools/oracles/data/silence_vorbis.ogg` is the silent
+  Vorbis stream of the old `sigur_05.ogg` (it was made with `ffmpeg`). The
+  port replaces its comment header with the tags of the table.
+
+### The oracles can fail
+
+Each check was broken once and failed. For the vector files, one value of
+the committed file was changed in a copy: a span in the regex file, a name in
+the address file, a count in the CJK file, a table name in the SQL file, a
+write flag in the code file, and a count in the people file. `compare` named
+the line each time and exited with status 1. For the fixture folders, a copy
+of the committed folder was changed: `radiohead_01.m4a` copied over
+`sigur_04.flac` (audio), `edge_msg_basic.msg` copied over
+`edge_msg_unicode.msg` (msg), `eiffel_1.jpg` copied over `rome.jpg` and a
+changed note (geotime), and `other.png` copied over `flat.png` (images). Each
+`compare` failed.
+
+### Verification of the whole change
+
+All of these ran on the branch, after the rebase onto the current `main`
+(which has the Homebrew workflow changes) and after the last code change:
+
+| Step | Result |
+|---|---|
+| `cargo +nightly test --release` | Pass: 851 unit tests (10 ignored) and 898 integration tests. |
+| `cargo test --release --no-default-features` | Pass: 881 passed, 7 ignored. |
+| `cargo +nightly fmt --check` | Pass in the root crate and in `tools/xtask`, `tools/gen_bench_fixtures`, `tools/gen_scale` and `tools/oracles`. |
+| The CI lint (`cargo +nightly clippy --all-targets -- -D warnings -A ...`) | No warnings. `cargo +nightly clippy --all-targets -- -D warnings` is also clean in the four tool crates. |
+| `cargo test` of `tools/oracles` | Pass: 22 tests, in the release profile and in the debug profile that CI uses (10.6 s). It includes `committed_vector_files_are_the_generators_output`. |
+| The tests that read the vector files | Pass on the files that this change writes: `sql_tables_match_sqlglot_on_generated_statements`, `people_in_mail_contacts_and_calendars_match_python`, `dumps_match_the_servers_catalogs`, `python_accesses_match_ast_on_generated_programs`, `address_lists_match_python_on_committed_vectors`, `matches_python_re` and `pairs_match_the_unicode_name_vectors`. |
+| `xtask compare` (baseline built from `main`, against the branch) | 3,695 runs, 0 differ. The two release binaries are byte for byte equal (`cmp`), because the only change in `src/` is the text of comments. |
+| `xtask sweep target/release/sniff-rs tests/fixtures` | 3,754 runs, 0 problems (exit codes: 0 in 3,127 runs, 1 in 627 runs). |
+| `xtask features` | 39 features checked, 0 with problems. |
+
+### Not covered
+
+- No Python output was compared with Rust output. The rule says not to run
+  Python, even to compare. The comparisons use the committed files, which
+  hold what Python wrote.
+- The vector files for the people were not drawn from the old pool.
+- The pictures are not the committed pictures.
+- The Vorbis clip is not written by hand.
+- The corpus runs for `code-vectors` and `code-ts-vectors` have no earlier
+  numbers to compare with.
+- The `ddl-vectors` check ran on this machine only, with Homebrew
+  PostgreSQL 17.11 and MySQL 26.7.0. The CI job does not start servers.
+
+### Differences from the spec
+
+- The ports are one crate, `tools/oracles`, and not one crate for each
+  generator. The heavy dependencies compile once.
+- `ruff_python_parser` is used from crates.io (version 0.0.23), not as a git
+  dependency, so CI needs only crates.io.
+- The vCard writer is the port itself, not a vCard crate. The `ical` crate
+  reads the cards.
+- The people vectors are drawn again from a seeded pool, as explained above.
+- The Vorbis clip is a data file, as explained above.

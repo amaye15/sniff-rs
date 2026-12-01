@@ -49,9 +49,10 @@ jobs:
       - run: cargo clippy --manifest-path tools/xtask/Cargo.toml -- -D warnings
       - run: cargo test --manifest-path tools/xtask/Cargo.toml
 
-  # The data generators for benchmark and scale inputs. Each is its own
-  # crate and has its own dependencies (arrow, parquet, rusqlite), so this
-  # job runs beside `lint` and does not slow it.
+  # The data generators for benchmark and scale inputs, and the oracles
+  # crate. Each is its own crate and has its own dependencies (arrow,
+  # parquet, rusqlite, tree-sitter, the Ruff parser), so this job runs
+  # beside `lint` and does not slow it.
   tools:
     runs-on: ubuntu-latest
     steps:
@@ -66,6 +67,12 @@ jobs:
       - run: cargo fmt --check --manifest-path tools/gen_scale/Cargo.toml
       - run: cargo clippy --all-targets --manifest-path tools/gen_scale/Cargo.toml -- -D warnings
       - run: cargo test --manifest-path tools/gen_scale/Cargo.toml
+      # The vector and fixture generators and the independent checks. The
+      # tests need no server and no network beyond crates.io. They check
+      # that each committed vector file is its generator's output.
+      - run: cargo fmt --check --manifest-path tools/oracles/Cargo.toml
+      - run: cargo clippy --all-targets --manifest-path tools/oracles/Cargo.toml -- -D warnings
+      - run: cargo test --manifest-path tools/oracles/Cargo.toml
 
   test:
     runs-on: ${{ matrix.os }}
