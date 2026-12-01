@@ -6,10 +6,12 @@ mod code_access_vectors;
 mod code_ts_vectors;
 mod code_vectors;
 mod ddl_vectors;
+mod msg_fixtures;
 mod people_vectors;
 mod pyjson;
 mod pyrandom;
 mod regex_vectors;
+mod sniff;
 mod sql_vectors;
 mod walk;
 
@@ -38,6 +40,11 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "ddl-vectors",
         ddl_vectors::run,
         "generate | compare   tests/fixtures/ddl_vectors.jsonl (needs PostgreSQL and MySQL servers)",
+    ),
+    (
+        "msg-fixtures",
+        msg_fixtures::run,
+        "generate | compare   tests/fixtures/edge_msg_*.msg (cfb writer, msg_parser reader)",
     ),
     (
         "people-vectors",

@@ -30,5 +30,22 @@ tree-sitter-go = "0.25.0"
 mail-builder = "2.0.1"
 ical = "0.11.0"
 icalendar = "0.17.17"
+cfb = "0.16.0"
+msg_parser = "0.3.6"
+encoding_rs = "0.8.44"
+lofty = "0.25.5"
+little_exif = "0.6.23"
+kamadak-exif = "0.6.2"
+lopdf = "0.47.0"
+gpx = "0.10.0"
+geojson = "1.0.0"
+image_hasher = "3.1.1"
+png = "0.18.1"
+flate2 = "1.1.11"
+crc32fast = "1.5.6"
+jpeg-encoder = "0.7.1"
+ogg = "0.9.2"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "vorbis", "aac", "isomp4", "ogg"] }
 
 [workspace]
