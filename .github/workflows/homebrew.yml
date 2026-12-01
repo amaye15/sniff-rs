@@ -1,0 +1,85 @@
+# Homebrew: render the formula for one published release and push it to
+# the tap, amaye15/homebrew-sniff-rs. The release workflow calls this for
+# every clean version tag. It can also run by hand for a release that
+# already exists: `gh workflow run homebrew.yml -f version=0.1.0`.
+#
+# Auth: the HOMEBREW_TAP_DEPLOY_KEY secret is the private half of an SSH
+# deploy key that can write to the tap repository and to nothing else.
+# github.com's host keys come from the GitHub API over HTTPS, so the SSH
+# connection does not trust the host on first use.
+name: homebrew
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Release version, with or without a leading v"
+        required: true
+        type: string
+    secrets:
+      HOMEBREW_TAP_DEPLOY_KEY:
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, with or without a leading v (for example 0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  formula:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION_INPUT: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: |
+          version="${VERSION_INPUT#v}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "version must look like 1.2.3, got: $VERSION_INPUT" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Download the release's archives
+        run: |
+          mkdir dist-assets
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -D dist-assets -p 'sniff-rs-*.tar.gz'
+          cd dist-assets && sha256sum sniff-rs-*.tar.gz > sums.txt && cat sums.txt
+      # The formula renderer is `xtask homebrew` (tools/xtask): std-only
+      # Rust, so it builds in seconds on the stable toolchain.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Render the formula
+        run: |
+          cargo run -q --release --manifest-path tools/xtask/Cargo.toml -- homebrew "$VERSION" dist-assets/sums.txt > sniff-rs.rb
+          ruby -c sniff-rs.rb
+      - name: Push it to the tap
+        env:
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/tap_key
+          chmod 600 ~/.ssh/tap_key
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/tap_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          git clone git@github.com:amaye15/homebrew-sniff-rs.git tap
+          mkdir -p tap/Formula
+          cp sniff-rs.rb tap/Formula/sniff-rs.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/sniff-rs.rb
+          if git diff --cached --quiet; then
+            echo "formula unchanged"
+          else
+            git commit -m "sniff-rs $VERSION"
+          fi
+          # Push even when nothing changed: it checks that the key can
+          # still write to the tap.
+          git push origin HEAD

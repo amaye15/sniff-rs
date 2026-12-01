@@ -7,6 +7,10 @@ All notable changes to sniff-rs are documented here. Format follows
 ## [Unreleased]
 
 ### Changed
+- The Homebrew formula is published by `.github/workflows/homebrew.yml`,
+  which the release workflow calls and which can also run by hand for an
+  existing release. It pushes to the tap with an SSH deploy key that can
+  write only to the tap repository.
 - The build, test, CI and release tooling no longer uses Python. The
   Homebrew formula is rendered by `xtask homebrew` (a Rust subcommand of
   `tools/xtask`). The benchmark data files and the scale inputs come from
@@ -17,6 +21,11 @@ All notable changes to sniff-rs are documented here. Format follows
   any fixture.
 
 ### Fixed
+- `brew install` works. The tap repository did not exist, and the formula
+  installed from a path that the archive does not have ("Empty
+  installation"). The formula now also installs the bash, zsh and fish
+  completions. Homebrew 7 and later need `brew trust --formula
+  amaye15/sniff-rs/sniff-rs` before the install; the README says so.
 - README lists every format. A new "Supported formats" section has one row
   for each format and each container, and the opening paragraph names the
   formats that were missing. Two unit tests
