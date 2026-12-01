@@ -1,11 +1,14 @@
 //! Independent checks and generators for sniff-rs. See README.md.
 
 mod address_vectors;
+mod audio_fixtures;
 mod cjk_vectors;
 mod code_access_vectors;
 mod code_ts_vectors;
 mod code_vectors;
 mod ddl_vectors;
+mod geotime_fixtures;
+mod image_fixtures;
 mod msg_fixtures;
 mod people_vectors;
 mod pyjson;
@@ -40,6 +43,21 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "ddl-vectors",
         ddl_vectors::run,
         "generate | compare   tests/fixtures/ddl_vectors.jsonl (needs PostgreSQL and MySQL servers)",
+    ),
+    (
+        "audio-fixtures",
+        audio_fixtures::run,
+        "generate | compare   tests/fixtures/edge_graph_audio/ (lofty, symphonia, ogg)",
+    ),
+    (
+        "geotime-fixtures",
+        geotime_fixtures::run,
+        "generate | compare   tests/fixtures/edge_graph_geotime/ (little_exif, lopdf, mail-builder)",
+    ),
+    (
+        "image-fixtures",
+        image_fixtures::run,
+        "generate | compare   tests/fixtures/edge_graph_images/ (image, jpeg-encoder, png, image_hasher)",
     ),
     (
         "msg-fixtures",
