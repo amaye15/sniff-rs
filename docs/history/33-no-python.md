@@ -565,6 +565,22 @@ run exited with status 1 and named the difference:
 | `doc-text-check` | calls one document different | `DIFF d0.odt: ...` |
 | `live-db-check` | expects a join that is not there | `DIFF postgres seed 0 ... joins want-got [("no_such_table", "other")]` |
 
+### Verification of the whole change
+
+All of these ran on the branch, after the last code change:
+
+| Step | Result |
+|---|---|
+| `cargo +nightly test --release` | Pass: 851 unit tests (10 ignored) and 898 integration tests. |
+| `cargo test --release --no-default-features` | Pass: 544 unit tests (7 ignored) and 337 integration tests. |
+| `cargo +nightly fmt --check` | Pass. `cargo fmt --check` also passes in `tools/oracles`. |
+| The CI lint (`cargo +nightly clippy --all-targets -- -D warnings -A ...`) | No warnings. `cargo clippy --all-targets -- -D warnings` is also clean in `tools/oracles`. |
+| `cargo test` of `tools/oracles` | Pass: 82 tests, in 15 s (debug profile). |
+| `xtask features` | 39 features checked, 0 with problems. |
+| `xtask sweep target/release/sniff-rs tests/fixtures` | 3,754 runs, 0 problems (exit codes: 0 in 3,127 runs, 1 in 627 runs). |
+| `xtask compare` (baseline built from `main`, against the branch) | 3,695 runs, 0 differ. The two release binaries are byte for byte equal (`cmp`), because the only change in `src/` is the text of comments. |
+| `git ls-files '*.py'` | Only the four files of `tests/fixtures/edge_graph_code`. |
+
 ### Not covered
 
 - No Python output was compared with Rust output. The rule says not to run
