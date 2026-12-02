@@ -547,9 +547,18 @@ impl Regex {
 
     /// Adds the threads reachable from `pc` without consuming input,
     /// in priority order.
-    fn add_thread(&self, tl: &mut ThreadList, pc: usize, start: usize, text: &str, pos: usize) {
+    fn add_thread(
+        &self,
+        tl: &mut ThreadList,
+        pc: usize,
+        start: usize,
+        text: &str,
+        pos: usize,
+        budget: &mut usize,
+    ) {
         let mut stack = vec![pc];
         while let Some(pc) = stack.pop() {
+            *budget = budget.saturating_sub(1);
             if tl.seen[pc] == tl.epoch {
                 continue;
             }
@@ -572,8 +581,10 @@ impl Regex {
         }
     }
 
-    /// The leftmost-first match starting at or after byte `from`.
-    fn find_at(&self, text: &str, from: usize) -> Option<(usize, usize)> {
+    /// The leftmost-first match starting at or after byte `from`. Each
+    /// thread that is looked at costs one step of `budget`; when the budget
+    /// is gone the search ends with no match.
+    fn find_at(&self, text: &str, from: usize, budget: &mut usize) -> Option<(usize, usize)> {
         let n = self.prog.len();
         let mut clist = ThreadList::new(n);
         let mut nlist = ThreadList::new(n);
@@ -581,8 +592,11 @@ impl Regex {
         let mut matched: Option<(usize, usize)> = None;
         let mut pos = from;
         loop {
+            if *budget == 0 {
+                return None;
+            }
             if matched.is_none() {
-                self.add_thread(&mut clist, 0, pos, text, pos);
+                self.add_thread(&mut clist, 0, pos, text, pos, budget);
             }
             if clist.items.is_empty() {
                 // Nothing alive here (an assertion failed, say): a match
@@ -600,6 +614,7 @@ impl Regex {
             let width = ch.map_or(0, char::len_utf8);
             nlist.begin();
             for &(pc, start) in &clist.items {
+                *budget = budget.saturating_sub(1);
                 let advance = match &self.prog[pc] {
                     Inst::Match => {
                         matched = Some((start, pos));
@@ -617,7 +632,7 @@ impl Regex {
                     _ => false,
                 };
                 if advance {
-                    self.add_thread(&mut nlist, pc + 1, start, text, pos + width);
+                    self.add_thread(&mut nlist, pc + 1, start, text, pos + width, budget);
                 }
             }
             std::mem::swap(&mut clist, &mut nlist);
@@ -632,16 +647,28 @@ impl Regex {
     /// Whether the pattern matches the empty string (such a pattern
     /// finds nothing useful: empty matches are skipped).
     pub(crate) fn matches_empty(&self) -> bool {
-        self.find_at("", 0).is_some()
+        let mut unlimited = usize::MAX;
+        self.find_at("", 0, &mut unlimited).is_some()
     }
 
     /// Every non-overlapping, non-empty match, leftmost-first, as byte
     /// ranges.
+    ///
+    /// One search reads the text once, but a pattern such as `a*b|a` keeps
+    /// a thread alive to the end of the text before the match `a` is final,
+    /// and the next search starts again right after that match. A text of
+    /// `a` then takes the square of its length in time. The whole call
+    /// has a budget of 16 full passes of the program over the text (and
+    /// no more than that); a normal pattern uses a small part of one pass.
+    /// When the budget is gone the call returns the matches that it has.
     pub(crate) fn find_all(&self, text: &str) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let mut from = 0;
+        let mut budget = (text.len() + 1)
+            .saturating_mul(self.prog.len() + 8)
+            .saturating_mul(16);
         while from <= text.len() {
-            let Some((s, e)) = self.find_at(text, from) else {
+            let Some((s, e)) = self.find_at(text, from, &mut budget) else {
                 break;
             };
             if e > s {

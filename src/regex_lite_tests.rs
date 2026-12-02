@@ -200,6 +200,26 @@ fn pattern_size_bombs_give_a_clean_error() {
     }
 }
 
+/// `a*b|a` keeps a thread alive to the end of a text of `a`, so every
+/// search read the rest of the text again: 10,000 `a` took 38 s in a debug
+/// build, and the time grew with the square of the length.
+#[test]
+fn a_pattern_that_keeps_a_thread_alive_does_not_make_find_all_quadratic() {
+    let re = Regex::new("a*b|a").unwrap();
+    // A short text is read in full, and the results are as before.
+    assert_eq!(re.find_all("aaaa"), vec![(0, 1), (1, 2), (2, 3), (3, 4)]);
+    assert_eq!(re.find_all("aab a"), vec![(0, 3), (4, 5)]);
+    let text = "a".repeat(100_000);
+    let start = std::time::Instant::now();
+    let found = re.find_all(&text);
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    // A long text gives the first matches and then stops. Each is right.
+    assert!(found.len() > 10);
+    for (i, m) in found.iter().enumerate() {
+        assert_eq!(*m, (i, i + 1));
+    }
+}
+
 #[test]
 fn nested_stars_match_a_long_text_in_linear_time() {
     let text = "a".repeat(100_000);

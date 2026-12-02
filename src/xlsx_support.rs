@@ -1872,8 +1872,18 @@ impl CfbFile {
     fn read_chain(&mut self, start: u32) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         let mut sector = start;
-        let mut guard = 0usize;
+        // A sector is in one chain once. A chain that comes back to a sector
+        // would be read again and again (a `fat.len()` count of loops of
+        // one whole sector each, which is up to 1 MiB for the largest sector
+        // size), so a second visit ends the read.
+        let mut visited = vec![false; self.fat.len()];
         while sector != CFB_ENDOFCHAIN {
+            if let Some(seen) = visited.get_mut(sector as usize) {
+                if *seen {
+                    bail!("CFB sector chain does not terminate (likely corrupt file)");
+                }
+                *seen = true;
+            }
             let offset = self.sector_offset(sector);
             let mut chunk = vec![0u8; self.sector_size];
             self.file
@@ -1887,10 +1897,6 @@ impl CfbFile {
                 .fat
                 .get(sector as usize)
                 .context("CFB sector chain references an out-of-range sector")?;
-            guard += 1;
-            if guard > self.fat.len() + 1 {
-                bail!("CFB sector chain does not terminate (likely corrupt file)");
-            }
         }
         Ok(out)
     }
@@ -1901,8 +1907,15 @@ impl CfbFile {
     fn read_mini_chain(&self, start: u32) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         let mut sector = start;
-        let mut guard = 0usize;
+        // As in `read_chain`: a mini-sector is in one chain once.
+        let mut visited = vec![false; self.mini_fat.len()];
         while sector != CFB_ENDOFCHAIN {
+            if let Some(seen) = visited.get_mut(sector as usize) {
+                if *seen {
+                    bail!("CFB mini-sector chain does not terminate (likely corrupt file)");
+                }
+                *seen = true;
+            }
             let offset = sector as usize * self.mini_sector_size;
             let chunk = self
                 .mini_stream
@@ -1913,10 +1926,6 @@ impl CfbFile {
                 .mini_fat
                 .get(sector as usize)
                 .context("CFB mini-sector chain references an out-of-range sector")?;
-            guard += 1;
-            if guard > self.mini_fat.len() + 1 {
-                bail!("CFB mini-sector chain does not terminate (likely corrupt file)");
-            }
         }
         Ok(out)
     }
@@ -1966,7 +1975,14 @@ impl CfbFile {
         if num_difat_sectors > 0 {
             let mut sector = first_difat_sector;
             let entries_per_sector = sector_size / 4 - 1;
+            // The header gives the count, and a hostile file can make it
+            // 4 billion with a DIFAT sector that points to itself. Each
+            // DIFAT sector is in the chain once.
+            let mut seen_difat: std::collections::HashSet<u32> = std::collections::HashSet::new();
             for _ in 0..num_difat_sectors {
+                if !seen_difat.insert(sector) {
+                    bail!("the CFB DIFAT chain does not terminate (likely corrupt file)");
+                }
                 let offset = 512 + sector as usize * sector_size;
                 let mut chunk = vec![0u8; sector_size];
                 file.seek(SeekFrom::Start(offset as u64))
@@ -1994,7 +2010,13 @@ impl CfbFile {
         // u32 entries - read fresh via Seek, bounded by sector count
         // (small metadata), never the whole file.
         let mut fat = Vec::new();
+        // A FAT sector is listed once. A list that names one sector many
+        // times would make a FAT of the size of that sector times the count.
+        let mut seen_fat: std::collections::HashSet<u32> = std::collections::HashSet::new();
         for &sector in &fat_sector_locations {
+            if !seen_fat.insert(sector) {
+                bail!("a CFB FAT sector is listed twice (likely corrupt file)");
+            }
             let offset = 512 + sector as usize * sector_size;
             let mut chunk = vec![0u8; sector_size];
             file.seek(SeekFrom::Start(offset as u64))
@@ -4230,6 +4252,109 @@ pub(crate) fn msg_to_rfc822(path: &Path) -> Result<Vec<u8>> {
     out.push_str(&body.replace("\r\n", "\n").replace('\n', "\r\n"));
     out.push_str("\r\n");
     Ok(out.into_bytes())
+}
+
+/// Hostile compound files (findings of the audit of phase 0c,
+/// docs/history/34-graph-parser-fuzzing.md).
+#[cfg(test)]
+mod cfb_hostile_tests {
+    use super::*;
+
+    const FREE: u32 = 0xFFFF_FFFF;
+    const END: u32 = 0xFFFF_FFFE;
+
+    /// A compound file header: signature, sector sizes, one FAT sector
+    /// (sector 0), the first directory sector, and the DIFAT fields.
+    fn header(
+        sector_shift: u16,
+        first_dir: u32,
+        fat_sectors: &[u32],
+        first_difat: u32,
+        num_difat: u32,
+    ) -> Vec<u8> {
+        let mut h = vec![0u8; 512];
+        h[0..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        h[30..32].copy_from_slice(&sector_shift.to_le_bytes());
+        h[32..34].copy_from_slice(&6u16.to_le_bytes());
+        h[44..48].copy_from_slice(&(fat_sectors.len() as u32).to_le_bytes());
+        h[48..52].copy_from_slice(&first_dir.to_le_bytes());
+        h[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        h[60..64].copy_from_slice(&END.to_le_bytes());
+        h[68..72].copy_from_slice(&first_difat.to_le_bytes());
+        h[72..76].copy_from_slice(&num_difat.to_le_bytes());
+        for i in 0..109 {
+            let v = fat_sectors.get(i).copied().unwrap_or(FREE);
+            h[76 + i * 4..80 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        h
+    }
+
+    fn sector(entries: &[(usize, u32)], size: usize) -> Vec<u8> {
+        let mut s = FREE.to_le_bytes().repeat(size / 4);
+        for (i, v) in entries {
+            s[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        s
+    }
+
+    fn open_bytes(name: &str, bytes: &[u8]) -> Result<CfbFile> {
+        let path =
+            std::env::temp_dir().join(format!("sniff-cfb-{}-{name}.bin", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        let result = CfbFile::open(&path);
+        let _ = fs::remove_file(&path);
+        result
+    }
+
+    /// The directory sector is its own successor. With 1 MiB sectors the
+    /// first version read it 262,145 times (the length of the FAT) into
+    /// one buffer, 256 GiB from a file of 2 MiB.
+    #[test]
+    fn a_sector_chain_that_loops_is_an_error() {
+        let size = 1 << 20;
+        let mut file = header(20, 1, &[0], END, 0);
+        file.resize(512, 0);
+        // Sector 0 is the FAT: sector 0 is a FAT sector, sector 1 loops.
+        file.extend(sector(&[(0, 0xFFFF_FFFD), (1, 1)], size));
+        // Sector 1 is the directory.
+        file.extend(vec![0u8; size]);
+        let err = open_bytes("loop", &file).err().expect("an error").to_string();
+        assert!(err.contains("does not terminate"), "{err}");
+    }
+
+    /// The header says 4 billion DIFAT sectors, and the one DIFAT sector
+    /// points to itself. The first version read it 4 billion times.
+    #[test]
+    fn a_difat_chain_that_loops_is_an_error() {
+        let mut file = header(9, 2, &[0], 1, u32::MAX);
+        // Sector 0: the FAT. Sector 1: a DIFAT sector with no entries and a
+        // link to sector 1. Sector 2: the directory.
+        file.extend(sector(&[(0, 0xFFFF_FFFD), (1, 0xFFFF_FFFC), (2, END)], 512));
+        file.extend(sector(&[(127, 1)], 512));
+        file.extend(vec![0u8; 512]);
+        let err = open_bytes("difat", &file).err().expect("an error").to_string();
+        assert!(err.contains("DIFAT"), "{err}");
+    }
+
+    /// A header that lists one FAT sector 109 times would build a FAT 109
+    /// times the size of that sector.
+    #[test]
+    fn a_fat_sector_listed_twice_is_an_error() {
+        let mut file = header(9, 1, &[0, 0], END, 0);
+        file.extend(sector(&[(0, 0xFFFF_FFFD), (1, END)], 512));
+        file.extend(vec![0u8; 512]);
+        let err = open_bytes("twice", &file).err().expect("an error").to_string();
+        assert!(err.contains("listed twice"), "{err}");
+    }
+
+    /// The same file with the FAT sector listed once opens.
+    #[test]
+    fn the_same_file_with_one_listing_opens() {
+        let mut file = header(9, 1, &[0], END, 0);
+        file.extend(sector(&[(0, 0xFFFF_FFFD), (1, END)], 512));
+        file.extend(vec![0u8; 512]);
+        assert!(open_bytes("once", &file).is_ok());
+    }
 }
 
 #[cfg(test)]
