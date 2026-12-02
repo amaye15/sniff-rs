@@ -93,7 +93,7 @@ const INT_PG: [&str; 3] = ["integer", "bigint", "smallint"];
 const INT_MY: [&str; 4] = ["int", "bigint", "smallint", "mediumint"];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Dialect {
+pub(crate) enum Dialect {
     Postgres,
     Mysql,
 }
@@ -114,13 +114,13 @@ impl Dialect {
     }
 }
 
-struct Fk {
+pub(crate) struct Fk {
     cols: Vec<String>,
     table: String,
     target: Vec<String>,
 }
 
-struct Table {
+pub(crate) struct Table {
     name: String,
     /// Column name, type, nullable.
     cols: Vec<(String, String, bool)>,
@@ -128,7 +128,7 @@ struct Table {
     fks: Vec<Fk>,
 }
 
-fn make_schema(rng: &mut PyRandom, dialect: Dialect) -> Vec<Table> {
+pub(crate) fn make_schema(rng: &mut PyRandom, dialect: Dialect) -> Vec<Table> {
     let ints: &[&str] = if dialect == Dialect::Postgres {
         &INT_PG
     } else {
@@ -229,7 +229,7 @@ fn fixed_hash(s: &str) -> u64 {
     h
 }
 
-fn ddl(tables: &[Table], dialect: Dialect) -> Vec<String> {
+pub(crate) fn ddl(tables: &[Table], dialect: Dialect) -> Vec<String> {
     let q = |s: &str| dialect.quote(s);
     let mut out = Vec::new();
     for t in tables {
@@ -307,14 +307,14 @@ fn run_program(cmd: &mut Command, input: &str) -> Result<String, String> {
 }
 
 #[derive(Clone)]
-struct Servers {
-    pg_host: String,
-    pg_port: String,
-    my_port: String,
+pub(crate) struct Servers {
+    pub(crate) pg_host: String,
+    pub(crate) pg_port: String,
+    pub(crate) my_port: String,
 }
 
 impl Servers {
-    fn psql(&self, db: &str, sql: &str, tuples: bool) -> Result<String, String> {
+    pub(crate) fn psql(&self, db: &str, sql: &str, tuples: bool) -> Result<String, String> {
         let mut cmd = Command::new("psql");
         cmd.args(["-h", &self.pg_host, "-p", &self.pg_port, "-U", "postgres"]);
         cmd.args(["-d", db, "-v", "ON_ERROR_STOP=1", "-X", "-q"]);
@@ -324,7 +324,7 @@ impl Servers {
         run_program(&mut cmd, sql)
     }
 
-    fn mysql(&self, sql: &str, db: Option<&str>, batch: bool) -> Result<String, String> {
+    pub(crate) fn mysql(&self, sql: &str, db: Option<&str>, batch: bool) -> Result<String, String> {
         let mut cmd = Command::new("mysql");
         cmd.args(["--protocol=TCP", "-h127.0.0.1", "-uroot"]);
         cmd.arg(format!("-P{}", self.my_port));
@@ -338,7 +338,7 @@ impl Servers {
     }
 }
 
-const PG_CATALOG: &str = r#"
+pub(crate) const PG_CATALOG: &str = r#"
 select json_agg(json_build_object(
   'name', c.relname,
   'columns', (select json_agg(a.attname order by a.attnum) from pg_attribute a where a.attrelid=c.oid and a.attnum>0 and not a.attisdropped),

@@ -42,7 +42,7 @@ const ALBUM: &str = "Ágætis byrjun";
 
 /// 13 frames of MPEG-1 Layer III, 128 kbit/s, 48 kHz, stereo, with all
 /// side information and data zero: 312 ms of silence.
-fn mp3_clip() -> Vec<u8> {
+pub(crate) fn mp3_clip() -> Vec<u8> {
     let mut out = Vec::new();
     for _ in 0..13 {
         out.extend([0xFF, 0xFB, 0x94, 0x00]);
@@ -83,7 +83,7 @@ fn crc16(data: &[u8]) -> u16 {
 
 /// FLAC, 48 kHz, stereo, 16 bits, 14,400 samples (0.3 s) as constant
 /// subframes of zero.
-fn flac_clip() -> Vec<u8> {
+pub(crate) fn flac_clip() -> Vec<u8> {
     let total: u64 = 14_400;
     let mut out = b"fLaC".to_vec();
     // STREAMINFO, the last metadata block, 34 bytes.
@@ -161,7 +161,7 @@ fn ogg_page(kind: u8, granule: i64, serial: u32, seq: u32, packets: &[Vec<u8>]) 
 
 /// Ogg Opus: 15 packets of 20 ms, each the 3-byte silence frame of a
 /// stereo CELT stream, with 312 samples of pre-skip.
-fn opus_clip() -> Vec<u8> {
+pub(crate) fn opus_clip() -> Vec<u8> {
     let serial = 0x0A0B_0C0D;
     let mut head = b"OpusHead".to_vec();
     head.extend([1, 2]); // version, channels
@@ -196,7 +196,7 @@ fn full(kind: &[u8; 4], flags: u32, body: &[u8]) -> Vec<u8> {
 
 /// AAC-LC, 48 kHz, stereo, in an MP4 file: 15 frames of 1,024 samples, each
 /// the 6-byte silent frame of a stereo AAC stream.
-fn m4a_clip() -> Vec<u8> {
+pub(crate) fn m4a_clip() -> Vec<u8> {
     const FRAME: [u8; 6] = [0x21, 0x10, 0x04, 0x60, 0x8C, 0x1C];
     let n: u32 = 15;
     let duration = n * 1024;
@@ -309,13 +309,13 @@ fn m4a_clip() -> Vec<u8> {
     [ftyp, moov, bx(b"mdat", &mdat_body)].concat()
 }
 
-fn vorbis_clip() -> Vec<u8> {
+pub(crate) fn vorbis_clip() -> Vec<u8> {
     include_bytes!("../data/silence_vorbis.ogg").to_vec()
 }
 
 // ---- the tags ----
 
-fn syncsafe(n: usize) -> [u8; 4] {
+pub(crate) fn syncsafe(n: usize) -> [u8; 4] {
     [
         ((n >> 21) & 0x7F) as u8,
         ((n >> 14) & 0x7F) as u8,
@@ -348,7 +348,7 @@ fn id3v22_mp3(audio: &[u8]) -> Vec<u8> {
 
 /// An ID3v1 trailer: "TAG", title, artist and album of 30 bytes each, a
 /// year, a comment and a genre.
-fn id3v1_trailer(artist: &str, album: &str) -> Vec<u8> {
+pub(crate) fn id3v1_trailer(artist: &str, album: &str) -> Vec<u8> {
     let field = |s: &str| {
         let mut v = latin1(s);
         v.resize(30, 0);

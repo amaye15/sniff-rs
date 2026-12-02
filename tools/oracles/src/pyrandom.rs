@@ -39,6 +39,40 @@ impl PyRandom {
         a + self.randbelow(b - a + 1)
     }
 
+    /// `randint(a, b)` for a range that holds negative numbers.
+    pub fn randint_i(&mut self, a: i64, b: i64) -> i64 {
+        a + self.randbelow((b - a + 1) as usize) as i64
+    }
+
+    /// `randrange(n)`.
+    pub fn randrange(&mut self, n: usize) -> usize {
+        self.randbelow(n)
+    }
+
+    /// `getrandbits(k)` for `k` from 1 to 32: the top `k` bits of one word.
+    pub fn getrandbits(&mut self, k: u32) -> u32 {
+        assert!((1..=32).contains(&k));
+        self.0.next_u32() >> (32 - k)
+    }
+
+    /// `uniform(a, b)`.
+    pub fn uniform(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.random()
+    }
+
+    /// `shuffle(x)`: a Fisher-Yates pass from the end.
+    pub fn shuffle<T>(&mut self, v: &mut [T]) {
+        for i in (1..v.len()).rev() {
+            let j = self.randbelow(i + 1);
+            v.swap(i, j);
+        }
+    }
+
+    /// `random() < p`.
+    pub fn chance(&mut self, p: f64) -> bool {
+        self.random() < p
+    }
+
     /// `choice(seq)`.
     pub fn choice<'a, T>(&mut self, seq: &'a [T]) -> &'a T {
         &seq[self.randbelow(seq.len())]
@@ -122,5 +156,31 @@ mod tests {
         assert_eq!(PyRandom::new(42).sample(&big, 3), [81, 14, 3]);
         let small: Vec<usize> = (0..10).collect();
         assert_eq!(PyRandom::new(42).sample(&small, 3), [1, 0, 4]);
+    }
+
+    /// `random.seed(42); random.getrandbits(32)` is the first word of the
+    /// generator, and `random()` is made from the same word.
+    #[test]
+    fn getrandbits_is_the_top_of_one_word() {
+        assert_eq!(PyRandom::new(42).getrandbits(32), 2746317213);
+        assert_eq!(PyRandom::new(42).getrandbits(8), 2746317213 >> 24);
+    }
+
+    /// `random.seed(42); x = list(range(10)); random.shuffle(x)`. The last
+    /// three values are the three draws of `sample(range(10), 3)` above.
+    #[test]
+    fn shuffle_matches_python_seed_42() {
+        let mut x: Vec<usize> = (0..10).collect();
+        PyRandom::new(42).shuffle(&mut x);
+        assert_eq!(x, [7, 3, 2, 8, 5, 6, 9, 4, 0, 1]);
+    }
+
+    #[test]
+    fn uniform_and_randint_i_follow_the_definitions() {
+        let mut a = PyRandom::new(42);
+        assert_eq!(a.uniform(1.0, 500.0), 1.0 + 499.0 * 0.6394267984578837);
+        let mut b = PyRandom::new(42);
+        // randbelow(11) takes the top 4 bits of the first word: 10.
+        assert_eq!(b.randint_i(-5, 5), 5);
     }
 }

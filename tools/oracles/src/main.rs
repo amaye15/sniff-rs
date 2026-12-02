@@ -1,21 +1,40 @@
 //! Independent checks and generators for sniff-rs. See README.md.
 
 mod address_vectors;
+mod audio_check;
 mod audio_fixtures;
+mod cjk_check;
 mod cjk_vectors;
 mod code_access_vectors;
 mod code_ts_vectors;
 mod code_vectors;
+mod columns_check;
+mod common;
 mod ddl_vectors;
+mod derived_check;
+mod eml_check;
+mod export_formats_check;
+mod exports_check;
+mod formula_refs_check;
+mod geotime_check;
 mod geotime_fixtures;
+mod git_check;
 mod image_fixtures;
+mod images_check;
+mod live_db_check;
 mod msg_fixtures;
+mod people_check;
 mod people_vectors;
 mod pyjson;
 mod pyrandom;
+mod queries_check;
 mod regex_vectors;
+mod renames_check;
 mod sniff;
 mod sql_vectors;
+mod unlinked_check;
+mod uses_column_check;
+mod versions_check;
 mod walk;
 
 use std::process::ExitCode;
@@ -88,6 +107,96 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "code-ts-vectors",
         code_ts_vectors::run,
         "files OUT DIR...   imports and accesses of JS, Rust, Java, Go files (tree-sitter)",
+    ),
+    (
+        "renames-check",
+        renames_check::run,
+        "[--seeds N]   same_column links of planted renames (graph --columns)",
+    ),
+    (
+        "versions-check",
+        versions_check::run,
+        "[--folders N]   version_of links of scripted file series",
+    ),
+    (
+        "unlinked-check",
+        unlinked_check::run,
+        "[--folders N]   graph --unlinked-report against the links of graph.json",
+    ),
+    (
+        "cjk-check",
+        cjk_check::run,
+        "[--docs N] [--baseline BIN]   similar_to in Chinese, Japanese, Korean and Thai",
+    ),
+    (
+        "columns-check",
+        columns_check::run,
+        "[--seeds N]   graph --columns against the csv crate and a type inference",
+    ),
+    (
+        "uses-column-check",
+        uses_column_check::run,
+        "[--seeds N]   uses_column links against sqlparser",
+    ),
+    (
+        "derived-check",
+        derived_check::run,
+        "[--folders N]   derived_from links against sqlparser and the Ruff parser",
+    ),
+    (
+        "git-check",
+        git_check::run,
+        "[--repos N]   graph --git against scripted repositories (needs git)",
+    ),
+    (
+        "eml-check",
+        eml_check::run,
+        "[--seeds N]   a .eml file reads like the same message in an mbox (mail-parser)",
+    ),
+    (
+        "people-check",
+        people_check::run,
+        "[--seeds N]   graph --people against a union-find over mail-parser and ical",
+    ),
+    (
+        "exports-check",
+        exports_check::run,
+        "[--folders N]   exported_from links between CSV files and SQLite tables (rusqlite, csv)",
+    ),
+    (
+        "formula-refs-check",
+        formula_refs_check::run,
+        "[--books N]   sheet references of formulas (rust_xlsxwriter, calamine, formualizer-parse)",
+    ),
+    (
+        "queries-check",
+        queries_check::run,
+        "[--queries N]   search, neighbors, subgraph, communities (FTS5, petgraph, jsonschema)",
+    ),
+    (
+        "export-formats-check",
+        export_formats_check::run,
+        "[--writer PATH] [--fuzz N]   SQLite, GEXF, JSON-LD and Mermaid exports (rusqlite, roxmltree, oxjsonld, merman-core)",
+    ),
+    (
+        "geotime-check",
+        geotime_check::run,
+        "[--example PATH] [--n N]   places and days of files (little_exif, lopdf, rust_xlsxwriter, rust_decimal)",
+    ),
+    (
+        "images-check",
+        images_check::run,
+        "[--example PATH] [--png N] [--jpeg N] [--groups N]   PNG planes, JPEG block means, looks_like (png, zune-jpeg, image_hasher)",
+    ),
+    (
+        "audio-check",
+        audio_check::run,
+        "[--example PATH] [--files N]   audio tags against lofty",
+    ),
+    (
+        "live-db-check",
+        live_db_check::run,
+        "[--seeds N] [--pg-host H] [--pg-port N] [--my-port N]   graph --db against server catalogs (needs servers)",
     ),
 ];
 

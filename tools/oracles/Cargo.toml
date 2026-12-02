@@ -48,5 +48,21 @@ ogg = "0.9.2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "vorbis", "aac", "isomp4", "ogg"] }
 serde = "1.0.229"
+roxmltree = "0.21"
+petgraph = "0.8"
+chrono = "0.4"
+rust_decimal = "1"
+oxjsonld = "0.2"
+oxrdf = "0.3"
+jsonschema = { version = "0.64", default-features = false }
+rust_xlsxwriter = { version = "0.105", default-features = false }
+zip = { version = "9", default-features = false }
+calamine = "0.39"
+formualizer-parse = "4.3.0"
+csv = "1"
+base64 = "0.22"
+rusqlite = { version = "0.43", features = ["bundled"] }
+zune-jpeg = "0.5.15"
+merman-core = { version = "0.11", default-features = false, features = ["diagram-flowchart"] }
 
 [workspace]

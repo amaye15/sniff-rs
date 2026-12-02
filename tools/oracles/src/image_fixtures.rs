@@ -44,7 +44,7 @@ fn uniform(r: &mut PyRandom, lo: f64, hi: f64) -> f64 {
 
 /// Something picture-like: a gradient, blobs, and a few rectangles with hard
 /// edges, in each of three channels.
-fn smooth_image(rng: &mut PyRandom, w: u32, h: u32) -> RgbImage {
+pub(crate) fn smooth_image(rng: &mut PyRandom, w: u32, h: u32) -> RgbImage {
     let mut r = PyRandom::new(rng.randint(0, 1 << 30) as u32);
     let mut chans: Vec<Vec<f64>> = Vec::new();
     for _ in 0..3 {
