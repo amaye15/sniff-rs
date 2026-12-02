@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CodeFacts {
     pub(crate) language: String,
@@ -163,9 +165,13 @@ fn unescape(raw: &[u8], raw_string: bool) -> String {
         return String::from_utf8_lossy(raw).into_owned();
     }
     let hex = |s: &[u8]| -> Option<u32> {
-        // No escape has more than 8 digits. A longer run is not one, and
-        // reading it would make a text of `\u{` runs take quadratic time.
-        if s.len() > 16 {
+        // Check the digits first, and stop at the first byte that is not
+        // one. The text of a `\u{` runs to the next `}`, so a check that
+        // reads all of it (as `from_utf8` does) makes a text of `\u{` runs
+        // take quadratic time. The check accepts what `from_str_radix`
+        // accepts: an optional `+` and one or more hex digits.
+        let digits = s.strip_prefix(b"+").unwrap_or(s);
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_hexdigit) {
             return None;
         }
         std::str::from_utf8(s)
@@ -202,7 +208,10 @@ fn unescape(raw: &[u8], raw_string: bool) -> String {
                 } else if let Some(p) = next_close.filter(|&p| p >= from) {
                     Some(p)
                 } else {
-                    let found = raw[from..].iter().position(|&x| x == b'}').map(|e| from + e);
+                    let found = raw[from..]
+                        .iter()
+                        .position(|&x| x == b'}')
+                        .map(|e| from + e);
                     match found {
                         Some(p) => next_close = Some(p),
                         None => no_close_left = true,
@@ -578,11 +587,97 @@ enum Kind {
     None,
 }
 
-/// A string literal passed directly to a call.
-struct ArgStr {
+/// String literals passed to a call that share one argument index and one
+/// keyword: one literal of the call itself, or every literal that a bare
+/// parenthesis inside passed up (they all take the index and the keyword
+/// of the place where it closes).
+struct Block {
     index: usize,
     keyword: Option<String>,
-    text: String,
+    texts: VecDeque<String>,
+}
+
+/// The string literals of a call, in order.
+///
+/// A bare parenthesis passes its strings to the frame around it, and a
+/// run of nested ones passes them on at each level. The strings move as
+/// one block, and `into_texts` keeps the largest block in place, so a
+/// string moves a number of times that grows with the logarithm of the
+/// count. Copying each string at each level took time that grew with the
+/// square of the depth.
+#[derive(Default)]
+struct Strings {
+    blocks: Vec<Block>,
+    len: usize,
+}
+
+impl Strings {
+    fn push(&mut self, index: usize, keyword: Option<String>, text: String) {
+        self.blocks.push(Block {
+            index,
+            keyword,
+            texts: VecDeque::from([text]),
+        });
+        self.len += 1;
+    }
+
+    /// Each string in order, with its argument index and keyword.
+    fn iter(&self) -> impl Iterator<Item = (usize, Option<&str>, &String)> {
+        self.blocks.iter().flat_map(|b| {
+            b.texts
+                .iter()
+                .map(move |t| (b.index, b.keyword.as_deref(), t))
+        })
+    }
+
+    /// The first string that reads as a path and has no keyword that
+    /// names an option.
+    fn first_path(&self) -> Option<String> {
+        self.blocks
+            .iter()
+            .filter(|b| path_keyword(b.keyword.as_deref()))
+            .find_map(|b| b.texts.iter().find(|t| path_like(t)))
+            .cloned()
+    }
+
+    /// Every text in order. The texts of the largest block stay where
+    /// they are; the others move to its front or its back.
+    fn into_texts(self) -> VecDeque<String> {
+        let mut blocks = self.blocks;
+        let Some(big) = (0..blocks.len()).max_by_key(|&i| blocks[i].texts.len()) else {
+            return VecDeque::new();
+        };
+        let mut texts = std::mem::take(&mut blocks[big].texts);
+        for b in blocks[..big].iter_mut().rev() {
+            while let Some(t) = b.texts.pop_back() {
+                texts.push_front(t);
+            }
+        }
+        for b in blocks[big + 1..].iter_mut() {
+            texts.append(&mut b.texts);
+        }
+        texts
+    }
+}
+
+/// Whether a string with this keyword can be a path (`mode="w"` and
+/// `encoding="utf-8"` are options).
+fn path_keyword(keyword: Option<&str>) -> bool {
+    keyword.is_none_or(|k| !NON_PATH_KEYWORDS.contains(&k.to_ascii_lowercase().as_str()))
+}
+
+/// Appends `from` to `into`. The longer list stays where it is, so a path
+/// that a run of nested frames passes up moves a number of times that
+/// grows with the logarithm of the count, not with the depth.
+fn append_pending(into: &mut VecDeque<(String, String)>, mut from: VecDeque<(String, String)>) {
+    if from.len() > into.len() {
+        while let Some(p) = into.pop_back() {
+            from.push_front(p);
+        }
+        *into = from;
+    } else {
+        into.append(&mut from);
+    }
 }
 
 struct Frame {
@@ -590,14 +685,14 @@ struct Frame {
     kind: Kind,
     /// Brackets and braces hold literals, not arguments.
     literal: bool,
-    strings: Vec<ArgStr>,
+    strings: Strings,
     /// Which argument the next token belongs to, and the name it was
     /// given (`mode="w"`).
     arg_index: usize,
     keyword: Option<String>,
     /// Paths named by Neutral calls inside, waiting for this call's
     /// kind.
-    pending: Vec<(String, String)>,
+    pending: VecDeque<(String, String)>,
 }
 
 const EXTENSIONS: &[&str] = &[
@@ -818,7 +913,10 @@ fn call_name(toks: &[Tok], open: usize, lang: Lang) -> Option<(String, String)> 
     let Tok::Ident(name) = toks.get(j.checked_sub(1)?)? else {
         return None;
     };
-    let mut chain = name.clone();
+    // The parts before the name, nearest first. The chain is built once at
+    // the end: building it by putting each part in front took time that
+    // grew with the square of a long chain (`a.a.a...a(`).
+    let mut parts: Vec<(&str, &str)> = Vec::new();
     let mut k = j - 1;
     loop {
         // `a.b` or `a::b`
@@ -827,7 +925,7 @@ fn call_name(toks: &[Tok], open: usize, lang: Lang) -> Option<(String, String)> 
             && lang != Lang::R
             && let Tok::Ident(prev) = &toks[k - 2]
         {
-            chain = format!("{prev}.{chain}");
+            parts.push((prev, "."));
             k -= 2;
             continue;
         }
@@ -836,7 +934,7 @@ fn call_name(toks: &[Tok], open: usize, lang: Lang) -> Option<(String, String)> 
             && toks[k - 2] == Tok::Punct(b':')
             && let Tok::Ident(prev) = &toks[k - 3]
         {
-            chain = format!("{prev}::{chain}");
+            parts.push((prev, "::"));
             k -= 3;
             continue;
         }
@@ -845,6 +943,12 @@ fn call_name(toks: &[Tok], open: usize, lang: Lang) -> Option<(String, String)> 
     if defines(k.checked_sub(1).and_then(|p| toks.get(p))) {
         return None;
     }
+    let mut chain = String::new();
+    for (prev, sep) in parts.iter().rev() {
+        chain.push_str(prev);
+        chain.push_str(sep);
+    }
+    chain.push_str(name);
     Some((name.clone(), chain))
 }
 
@@ -874,6 +978,7 @@ fn open_writes(mode: Option<&String>) -> bool {
 /// Runs the call engine over the tokens of one source file.
 fn engine(lang: Lang, toks: &[Tok], facts: &mut CodeFacts, sql_strings: &mut Vec<String>) {
     let mut stack: Vec<Frame> = Vec::new();
+    let mut modes = ModeStops::default();
     for i in 0..toks.len() {
         match &toks[i] {
             Tok::Punct(b'(') => {
@@ -888,20 +993,20 @@ fn engine(lang: Lang, toks: &[Tok], facts: &mut CodeFacts, sql_strings: &mut Vec
                     chain,
                     kind,
                     literal: false,
-                    strings: Vec::new(),
+                    strings: Strings::default(),
                     arg_index: 0,
                     keyword: None,
-                    pending: Vec::new(),
+                    pending: VecDeque::new(),
                 });
             }
             Tok::Punct(b'[') | Tok::Punct(b'{') => stack.push(Frame {
                 chain: String::new(),
                 kind: Kind::None,
                 literal: true,
-                strings: Vec::new(),
+                strings: Strings::default(),
                 arg_index: 0,
                 keyword: None,
-                pending: Vec::new(),
+                pending: VecDeque::new(),
             }),
             Tok::Punct(b',') => {
                 if let Some(top) = stack.last_mut() {
@@ -926,7 +1031,7 @@ fn engine(lang: Lang, toks: &[Tok], facts: &mut CodeFacts, sql_strings: &mut Vec
             }
             Tok::Punct(b')') | Tok::Punct(b']') | Tok::Punct(b'}') => {
                 let Some(f) = stack.pop() else { continue };
-                finish(lang, toks, i, f, stack.last_mut(), facts);
+                finish(lang, toks, i, f, stack.last_mut(), facts, &mut modes);
             }
             Tok::Str(s) => {
                 if looks_like_sql(s) {
@@ -934,13 +1039,10 @@ fn engine(lang: Lang, toks: &[Tok], facts: &mut CodeFacts, sql_strings: &mut Vec
                 }
                 if let Some(top) = stack.last_mut()
                     && !top.literal
-                    && top.strings.len() < 8
+                    && top.strings.len < 8
                 {
-                    top.strings.push(ArgStr {
-                        index: top.arg_index,
-                        keyword: top.keyword.clone(),
-                        text: s.clone(),
-                    });
+                    top.strings
+                        .push(top.arg_index, top.keyword.clone(), s.clone());
                 }
             }
             _ => {}
@@ -948,7 +1050,41 @@ fn engine(lang: Lang, toks: &[Tok], facts: &mut CodeFacts, sql_strings: &mut Vec
     }
     while let Some(f) = stack.pop() {
         let at = toks.len().saturating_sub(1);
-        finish(lang, toks, at, f, stack.last_mut(), facts);
+        finish(lang, toks, at, f, stack.last_mut(), facts, &mut modes);
+    }
+}
+
+/// Where the search for the mode of `Path("x").open(...)` stops, for each
+/// token: the first token at or after it that is `)` or a string that can
+/// be the mode (not the value of a keyword other than `mode`). Built once
+/// for a file, the first time it is needed. A search from each call to the
+/// next `)` took time that grew with the square of a run of such calls
+/// with no `)` after them.
+#[derive(Default)]
+struct ModeStops(Option<Vec<usize>>);
+
+impl ModeStops {
+    /// The mode string that the search from token `from` finds.
+    fn mode<'a>(&mut self, toks: &'a [Tok], from: usize) -> Option<&'a String> {
+        let stops = self.0.get_or_insert_with(|| {
+            let mut stops = vec![toks.len(); toks.len() + 1];
+            for j in (0..toks.len()).rev() {
+                let stop = match &toks[j] {
+                    Tok::Str(_) => {
+                        let keyword = j >= 2 && toks[j - 1] == Tok::Punct(b'=');
+                        !keyword || matches!(&toks[j - 2], Tok::Ident(k) if k == "mode")
+                    }
+                    Tok::Punct(b')') => true,
+                    _ => false,
+                };
+                stops[j] = if stop { j } else { stops[j + 1] };
+            }
+            stops
+        });
+        match toks.get(stops[from.min(toks.len())]) {
+            Some(Tok::Str(m)) => Some(m),
+            _ => None,
+        }
     }
 }
 
@@ -981,17 +1117,12 @@ fn finish(
     f: Frame,
     parent: Option<&mut Frame>,
     facts: &mut CodeFacts,
+    modes: &mut ModeStops,
 ) {
-    let first_path = f
-        .strings
-        .iter()
-        .find(|a| {
-            path_like(&a.text)
-                && a.keyword
-                    .as_deref()
-                    .is_none_or(|k| !NON_PATH_KEYWORDS.contains(&k.to_ascii_lowercase().as_str()))
-        })
-        .map(|a| a.text.clone());
+    // The first path is looked for only by the calls that use it. A bare
+    // parenthesis passes its strings up, and looking at them again at
+    // each level of a deep nest took time that grew with the depth times
+    // the length of the strings.
     match f.kind {
         Kind::Read | Kind::Write | Kind::OpenMode => {
             let write = match f.kind {
@@ -1000,42 +1131,36 @@ fn finish(
                     let mode = f
                         .strings
                         .iter()
-                        .find(|a| a.keyword.as_deref() == Some("mode"))
-                        .or_else(|| {
-                            f.strings
-                                .iter()
-                                .find(|a| a.index == 1 && a.keyword.is_none())
-                        });
-                    open_writes(mode.map(|a| &a.text))
+                        .find(|(_, k, _)| *k == Some("mode"))
+                        .or_else(|| f.strings.iter().find(|(i, k, _)| *i == 1 && k.is_none()));
+                    open_writes(mode.map(|(_, _, t)| t))
                 }
                 _ => false,
             };
             for (path, _) in f.pending.iter() {
                 push_access(&mut facts.accesses, path.clone(), write, f.chain.clone());
             }
-            if let Some(p) = first_path {
+            if let Some(p) = f.strings.first_path() {
                 push_access(&mut facts.accesses, p, write, f.chain.clone());
             }
         }
         Kind::Neutral => {
-            let mut paths: Vec<(String, String)> = f.pending;
+            let mut paths: VecDeque<(String, String)> = f.pending;
             // `os.path.join("data", "raw", "x.csv")` names data/raw/x.csv.
             let parts: Vec<&str> = f
                 .strings
                 .iter()
-                .filter(|a| {
-                    a.keyword.as_deref().is_none_or(|k| {
-                        !NON_PATH_KEYWORDS.contains(&k.to_ascii_lowercase().as_str())
-                    })
-                })
-                .map(|a| a.text.as_str())
+                .filter(|(_, k, _)| path_keyword(*k))
+                .map(|(_, _, t)| t.as_str())
                 .collect();
             let joined = join_parts(&parts);
             match joined {
-                Some(j) if parts.len() >= 2 && path_like(&j) => paths.push((j, f.chain.clone())),
+                Some(j) if parts.len() >= 2 && path_like(&j) => {
+                    paths.push_back((j, f.chain.clone()))
+                }
                 _ => {
-                    if let Some(p) = first_path {
-                        paths.push((p, f.chain.clone()));
+                    if let Some(p) = f.strings.first_path() {
+                        paths.push_back((p, f.chain.clone()));
                     }
                 }
             }
@@ -1043,27 +1168,8 @@ fn finish(
                 Some(k) => {
                     let write = match k {
                         Kind::Write => true,
-                        Kind::OpenMode => {
-                            // `Path("x").open("w")`: the mode is in the next call.
-                            let mut j = close + 4;
-                            let mut mode = None;
-                            while let Some(t) = toks.get(j) {
-                                if let Tok::Str(m) = t {
-                                    let keyword = j >= 2 && toks[j - 1] == Tok::Punct(b'=');
-                                    if !keyword
-                                        || matches!(&toks[j - 2], Tok::Ident(k) if k == "mode")
-                                    {
-                                        mode = Some(m.clone());
-                                        break;
-                                    }
-                                }
-                                if matches!(t, Tok::Punct(b')')) {
-                                    break;
-                                }
-                                j += 1;
-                            }
-                            open_writes(mode.as_ref())
-                        }
+                        // `Path("x").open("w")`: the mode is in the next call.
+                        Kind::OpenMode => open_writes(modes.mode(toks, close + 4)),
                         _ => false,
                     };
                     for (p, c) in paths {
@@ -1075,13 +1181,13 @@ fn finish(
                 // references.
                 None => {
                     if let Some(par) = parent {
-                        par.pending.extend(paths);
+                        append_pending(&mut par.pending, paths);
                     }
                 }
             }
         }
         Kind::Import => {
-            if let Some(m) = f.strings.first().map(|a| &a.text)
+            if let Some((_, _, m)) = f.strings.iter().next()
                 && importable(lang, m)
                 && facts.imports.len() < MAX_FACTS
             {
@@ -1095,17 +1201,18 @@ fn finish(
         }
         Kind::None => {
             if let Some(par) = parent {
-                par.pending.extend(f.pending);
+                append_pending(&mut par.pending, f.pending);
                 // `(name + ".csv")` is one expression, not a call: its
-                // strings belong to the call around it.
-                if f.chain.is_empty() && !f.literal && !par.literal {
-                    for a in f.strings {
-                        par.strings.push(ArgStr {
-                            index: par.arg_index,
-                            keyword: par.keyword.clone(),
-                            text: a.text,
-                        });
-                    }
+                // strings belong to the call around it, with the argument
+                // index and keyword that the call has there.
+                if f.chain.is_empty() && !f.literal && !par.literal && f.strings.len > 0 {
+                    let len = f.strings.len;
+                    par.strings.blocks.push(Block {
+                        index: par.arg_index,
+                        keyword: par.keyword.clone(),
+                        texts: f.strings.into_texts(),
+                    });
+                    par.strings.len += len;
                 }
             }
         }
@@ -2398,13 +2505,39 @@ mod fuzz_regressions {
         assert_eq!(unescape(br"\u{41", false), r"\u{41");
         assert_eq!(unescape(br"\u{zz}", false), r"\u{zz}");
         assert_eq!(unescape(br"\u{\u{41}", false), r"\u{A");
+        // Leading zeros and a `+` sign: `from_str_radix` takes both, so
+        // the escape keeps its meaning however many zeros it has.
+        assert_eq!(unescape(br"\u{00000000000000000041}", false), "A");
+        assert_eq!(unescape(br"\u{+41}", false), "A");
+        assert_eq!(unescape(br"\u{+}", false), r"\u{+}");
+        assert_eq!(unescape(br"\u{1FFFFFFFFF}", false), r"\u{1FFFFFFFFF}");
     }
 
     #[test]
     fn unescape_gives_what_the_first_version_gave() {
         let pieces = [
-            "\\", "u", "{", "}", "x", "U", "4", "1", "F", "0", "n", "\"", "a", " ", "\\u{", "{41}",
-            "\\x4", "\\U0001", "é",
+            "\\",
+            "u",
+            "{",
+            "}",
+            "x",
+            "U",
+            "4",
+            "1",
+            "F",
+            "0",
+            "n",
+            "\"",
+            "a",
+            " ",
+            "\\u{",
+            "{41}",
+            "\\x4",
+            "\\U0001",
+            "é",
+            "+",
+            "00000000000000000000",
+            "FFFFFFFFF",
         ];
         for s in random_strings(&pieces, 4000, 24) {
             assert_eq!(
@@ -2421,7 +2554,14 @@ mod fuzz_regressions {
     #[test]
     fn a_run_of_unicode_escape_openers_takes_linear_time() {
         let body = "\\u{".repeat(150_000);
-        for lang in [Lang::Python, Lang::Js, Lang::Java, Lang::Go, Lang::Rust, Lang::R] {
+        for lang in [
+            Lang::Python,
+            Lang::Js,
+            Lang::Java,
+            Lang::Go,
+            Lang::Rust,
+            Lang::R,
+        ] {
             let src = format!("x = \"{body}\"\n");
             within(Duration::from_secs(10), lang.name(), || {
                 let _ = analyze(lang, &src);
@@ -2457,8 +2597,25 @@ mod fuzz_regressions {
     #[test]
     fn dbt_pass_gives_what_the_first_version_gave() {
         let pieces = [
-            "{{", "}}", "{%", "%}", "{", "}", "%", " ", "ref(", "'a'", "\"b\"", ")", "source(",
-            ",", "x", "\n", "SELECT ", "{{ ref('m') }}", "{% if x %}",
+            "{{",
+            "}}",
+            "{%",
+            "%}",
+            "{",
+            "}",
+            "%",
+            " ",
+            "ref(",
+            "'a'",
+            "\"b\"",
+            ")",
+            "source(",
+            ",",
+            "x",
+            "\n",
+            "SELECT ",
+            "{{ ref('m') }}",
+            "{% if x %}",
         ];
         for s in random_strings(&pieces, 4000, 20) {
             let (mut a, mut b) = (Vec::new(), Vec::new());
@@ -2485,6 +2642,587 @@ mod fuzz_regressions {
                 let _ = sql_refs(&src);
                 let _ = analyze(Lang::Sql, &src);
             });
+        }
+    }
+
+    // ---- The call engine of the first version, to check the new one ----
+
+    /// A string literal passed directly to a call.
+    struct RefArgStr {
+        index: usize,
+        keyword: Option<String>,
+        text: String,
+    }
+
+    struct RefFrame {
+        chain: String,
+        kind: Kind,
+        /// Brackets and braces hold literals, not arguments.
+        literal: bool,
+        strings: Vec<RefArgStr>,
+        /// Which argument the next token belongs to, and the name it was
+        /// given (`mode="w"`).
+        arg_index: usize,
+        keyword: Option<String>,
+        /// Paths named by Neutral calls inside, waiting for this call's
+        /// kind.
+        pending: Vec<(String, String)>,
+    }
+    fn ref_call_name(toks: &[Tok], open: usize, lang: Lang) -> Option<(String, String)> {
+        let mut j = open;
+        // Rust macros: name ! (
+        if lang == Lang::Rust && j >= 2 && toks[j - 1] == Tok::Punct(b'!') {
+            j -= 1;
+        }
+        let Tok::Ident(name) = toks.get(j.checked_sub(1)?)? else {
+            return None;
+        };
+        let mut chain = name.clone();
+        let mut k = j - 1;
+        loop {
+            // `a.b` or `a::b`
+            if k >= 2
+                && toks[k - 1] == Tok::Punct(b'.')
+                && lang != Lang::R
+                && let Tok::Ident(prev) = &toks[k - 2]
+            {
+                chain = format!("{prev}.{chain}");
+                k -= 2;
+                continue;
+            }
+            if k >= 3
+                && toks[k - 1] == Tok::Punct(b':')
+                && toks[k - 2] == Tok::Punct(b':')
+                && let Tok::Ident(prev) = &toks[k - 3]
+            {
+                chain = format!("{prev}::{chain}");
+                k -= 3;
+                continue;
+            }
+            break;
+        }
+        if defines(k.checked_sub(1).and_then(|p| toks.get(p))) {
+            return None;
+        }
+        Some((name.clone(), chain))
+    }
+    /// Runs the call engine over the tokens of one source file.
+    fn ref_engine(lang: Lang, toks: &[Tok], facts: &mut CodeFacts, sql_strings: &mut Vec<String>) {
+        let mut stack: Vec<RefFrame> = Vec::new();
+        for i in 0..toks.len() {
+            match &toks[i] {
+                Tok::Punct(b'(') => {
+                    let (chain, kind) = match ref_call_name(toks, i, lang) {
+                        Some((name, chain)) => {
+                            let kind = classify(lang, &name, &chain);
+                            (chain, kind)
+                        }
+                        None => (String::new(), Kind::None),
+                    };
+                    stack.push(RefFrame {
+                        chain,
+                        kind,
+                        literal: false,
+                        strings: Vec::new(),
+                        arg_index: 0,
+                        keyword: None,
+                        pending: Vec::new(),
+                    });
+                }
+                Tok::Punct(b'[') | Tok::Punct(b'{') => stack.push(RefFrame {
+                    chain: String::new(),
+                    kind: Kind::None,
+                    literal: true,
+                    strings: Vec::new(),
+                    arg_index: 0,
+                    keyword: None,
+                    pending: Vec::new(),
+                }),
+                Tok::Punct(b',') => {
+                    if let Some(top) = stack.last_mut() {
+                        top.arg_index += 1;
+                        top.keyword = None;
+                    }
+                }
+                Tok::Ident(w) => {
+                    // `name=` starting an argument.
+                    let starts_arg = matches!(
+                        toks[..i].iter().rev().find(|t| **t != Tok::Newline),
+                        Some(Tok::Punct(b'(' | b','))
+                    );
+                    if starts_arg
+                        && toks.get(i + 1) == Some(&Tok::Punct(b'='))
+                        && toks.get(i + 2) != Some(&Tok::Punct(b'='))
+                        && let Some(top) = stack.last_mut()
+                        && !top.literal
+                    {
+                        top.keyword = Some(w.clone());
+                    }
+                }
+                Tok::Punct(b')') | Tok::Punct(b']') | Tok::Punct(b'}') => {
+                    let Some(f) = stack.pop() else { continue };
+                    ref_finish(lang, toks, i, f, stack.last_mut(), facts);
+                }
+                Tok::Str(s) => {
+                    if looks_like_sql(s) {
+                        sql_strings.push(s.clone());
+                    }
+                    if let Some(top) = stack.last_mut()
+                        && !top.literal
+                        && top.strings.len() < 8
+                    {
+                        top.strings.push(RefArgStr {
+                            index: top.arg_index,
+                            keyword: top.keyword.clone(),
+                            text: s.clone(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        while let Some(f) = stack.pop() {
+            let at = toks.len().saturating_sub(1);
+            ref_finish(lang, toks, at, f, stack.last_mut(), facts);
+        }
+    }
+
+    fn ref_finish(
+        lang: Lang,
+        toks: &[Tok],
+        close: usize,
+        f: RefFrame,
+        parent: Option<&mut RefFrame>,
+        facts: &mut CodeFacts,
+    ) {
+        let first_path = f
+            .strings
+            .iter()
+            .find(|a| {
+                path_like(&a.text)
+                    && a.keyword.as_deref().is_none_or(|k| {
+                        !NON_PATH_KEYWORDS.contains(&k.to_ascii_lowercase().as_str())
+                    })
+            })
+            .map(|a| a.text.clone());
+        match f.kind {
+            Kind::Read | Kind::Write | Kind::OpenMode => {
+                let write = match f.kind {
+                    Kind::Write => true,
+                    Kind::OpenMode => {
+                        let mode = f
+                            .strings
+                            .iter()
+                            .find(|a| a.keyword.as_deref() == Some("mode"))
+                            .or_else(|| {
+                                f.strings
+                                    .iter()
+                                    .find(|a| a.index == 1 && a.keyword.is_none())
+                            });
+                        open_writes(mode.map(|a| &a.text))
+                    }
+                    _ => false,
+                };
+                for (path, _) in f.pending.iter() {
+                    push_access(&mut facts.accesses, path.clone(), write, f.chain.clone());
+                }
+                if let Some(p) = first_path {
+                    push_access(&mut facts.accesses, p, write, f.chain.clone());
+                }
+            }
+            Kind::Neutral => {
+                let mut paths: Vec<(String, String)> = f.pending;
+                // `os.path.join("data", "raw", "x.csv")` names data/raw/x.csv.
+                let parts: Vec<&str> = f
+                    .strings
+                    .iter()
+                    .filter(|a| {
+                        a.keyword.as_deref().is_none_or(|k| {
+                            !NON_PATH_KEYWORDS.contains(&k.to_ascii_lowercase().as_str())
+                        })
+                    })
+                    .map(|a| a.text.as_str())
+                    .collect();
+                let joined = join_parts(&parts);
+                match joined {
+                    Some(j) if parts.len() >= 2 && path_like(&j) => {
+                        paths.push((j, f.chain.clone()))
+                    }
+                    _ => {
+                        if let Some(p) = first_path {
+                            paths.push((p, f.chain.clone()));
+                        }
+                    }
+                }
+                match chained_kind(toks, close, lang) {
+                    Some(k) => {
+                        let write = match k {
+                            Kind::Write => true,
+                            Kind::OpenMode => {
+                                // `Path("x").open("w")`: the mode is in the next call.
+                                let mut j = close + 4;
+                                let mut mode = None;
+                                while let Some(t) = toks.get(j) {
+                                    if let Tok::Str(m) = t {
+                                        let keyword = j >= 2 && toks[j - 1] == Tok::Punct(b'=');
+                                        if !keyword
+                                            || matches!(&toks[j - 2], Tok::Ident(k) if k == "mode")
+                                        {
+                                            mode = Some(m.clone());
+                                            break;
+                                        }
+                                    }
+                                    if matches!(t, Tok::Punct(b')')) {
+                                        break;
+                                    }
+                                    j += 1;
+                                }
+                                open_writes(mode.as_ref())
+                            }
+                            _ => false,
+                        };
+                        for (p, c) in paths {
+                            push_access(&mut facts.accesses, p, write, c);
+                        }
+                    }
+                    // Not read or written here: the enclosing call decides, and
+                    // a path nothing consumes is left to the plain file-name
+                    // references.
+                    None => {
+                        if let Some(par) = parent {
+                            par.pending.extend(paths);
+                        }
+                    }
+                }
+            }
+            Kind::Import => {
+                if let Some(m) = f.strings.first().map(|a| &a.text)
+                    && importable(lang, m)
+                    && facts.imports.len() < MAX_FACTS
+                {
+                    facts.imports.push(Import {
+                        module: m.clone(),
+                        names: Vec::new(),
+                        dots: 0,
+                        dynamic: true,
+                    });
+                }
+            }
+            Kind::None => {
+                if let Some(par) = parent {
+                    par.pending.extend(f.pending);
+                    // `(name + ".csv")` is one expression, not a call: its
+                    // strings belong to the call around it.
+                    if f.chain.is_empty() && !f.literal && !par.literal {
+                        for a in f.strings {
+                            par.strings.push(RefArgStr {
+                                index: par.arg_index,
+                                keyword: par.keyword.clone(),
+                                text: a.text,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Random nested expressions: strings, names, bare parentheses, calls
+    /// that read, write or name paths, keyword arguments, lists and
+    /// chained `.open(` calls. Some are cut at a random point, which
+    /// leaves frames open at the end. The same on every run.
+    fn nested_sources(count: usize) -> Vec<String> {
+        struct Gen(u64);
+        impl Gen {
+            fn below(&mut self, n: usize) -> usize {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 % n as u64) as usize
+            }
+            fn expr(&mut self, depth: usize, out: &mut String) {
+                const STRINGS: &[&str] = &[
+                    "\"a.csv\"",
+                    "\"b.txt\"",
+                    "\"data\"",
+                    "\"w\"",
+                    "\"r\"",
+                    "\"/x.csv\"",
+                    "\"\"",
+                    "\"  y.json  \"",
+                ];
+                const CALLS: &[&str] = &[
+                    "open",
+                    "pd.read_csv",
+                    "os.path.join",
+                    "Path",
+                    "f",
+                    "importlib.import_module",
+                    "df.to_csv",
+                    "fs.readFileSync",
+                    "require",
+                    "np.save",
+                ];
+                let pick = if depth >= 5 {
+                    self.below(2)
+                } else {
+                    self.below(9)
+                };
+                match pick {
+                    0 => out.push_str(STRINGS[self.below(STRINGS.len())]),
+                    1 => out.push('x'),
+                    2 | 7 | 8 => {
+                        out.push('(');
+                        self.list(depth, " + ", out);
+                        out.push(')');
+                    }
+                    3 | 4 => {
+                        out.push_str(CALLS[self.below(CALLS.len())]);
+                        out.push('(');
+                        self.list(depth, ", ", out);
+                        out.push(')');
+                    }
+                    5 => {
+                        out.push('[');
+                        self.list(depth, ", ", out);
+                        out.push(']');
+                    }
+                    _ => {
+                        out.push_str("Path(");
+                        self.expr(depth + 1, out);
+                        out.push_str(").open(");
+                        self.list(depth, ", ", out);
+                        out.push(')');
+                    }
+                }
+            }
+            fn list(&mut self, depth: usize, sep: &str, out: &mut String) {
+                for k in 0..self.below(4) {
+                    if k > 0 {
+                        out.push_str(sep);
+                    }
+                    match self.below(6) {
+                        0 => out.push_str("mode="),
+                        1 => out.push_str("encoding="),
+                        _ => {}
+                    }
+                    self.expr(depth + 1, out);
+                }
+            }
+        }
+        let mut g = Gen(0x2545_F491_4F6C_DD1D);
+        (0..count)
+            .map(|_| {
+                let mut s = String::from("x = ");
+                for _ in 0..1 + g.below(3) {
+                    g.expr(0, &mut s);
+                    s.push('\n');
+                }
+                if g.below(3) == 0 {
+                    // Cut at a character boundary (the text is ASCII).
+                    let at = g.below(s.len());
+                    s.truncate(at);
+                }
+                s
+            })
+            .collect()
+    }
+
+    /// What the engine finds in a source: accesses, dynamic imports and
+    /// SQL strings.
+    fn engine_facts(
+        lang: Lang,
+        src: &str,
+        first_version: bool,
+    ) -> (Vec<Access>, Vec<Import>, Vec<String>) {
+        let toks = lex(lang, src);
+        let mut facts = CodeFacts::default();
+        let mut sql = Vec::new();
+        if first_version {
+            ref_engine(lang, &toks, &mut facts, &mut sql);
+        } else {
+            engine(lang, &toks, &mut facts, &mut sql);
+        }
+        (facts.accesses, facts.imports, sql)
+    }
+
+    /// The new engine gives what the first version gave, on random mixes
+    /// of calls, brackets, strings and keywords, and on the committed
+    /// code fixtures.
+    #[test]
+    fn the_engine_gives_what_the_first_version_gave() {
+        let pieces = [
+            "(",
+            ")",
+            "[",
+            "]",
+            "{",
+            "}",
+            ",",
+            " ",
+            "\n",
+            "\"a.csv\"",
+            "\"data\"",
+            "'b.txt'",
+            "\"w\"",
+            "\"r\"",
+            "\"/x.csv\"",
+            "\"\"",
+            "\"  \"",
+            "mode=",
+            "encoding=",
+            "sep=",
+            "x",
+            "=",
+            ".",
+            "::",
+            "!",
+            "open",
+            "read_csv",
+            "pd.",
+            "os.path.join",
+            "Path",
+            ".open(",
+            "to_csv",
+            "fs.",
+            "readFileSync",
+            "require",
+            "import_module",
+            "importlib.",
+            "\"SELECT a FROM t\"",
+            "+",
+            "def ",
+            "fn ",
+            "File",
+            "new ",
+            "d3.csv",
+            "fetch",
+            "Path(\"a.csv\").open(\"w\")",
+        ];
+        let langs = [
+            Lang::Python,
+            Lang::Js,
+            Lang::Java,
+            Lang::Go,
+            Lang::Rust,
+            Lang::R,
+        ];
+        let mut sources = random_strings(&pieces, 3000, 40);
+        sources.extend(nested_sources(4000));
+        // Blocks of strings that move through two levels, in each order.
+        for s in [
+            "pd.read_csv(((\"a.csv\" + \"b.txt\") + (\"c.csv\" + \"d.txt\")))",
+            "pd.read_csv(((\"a.csv\" + \"b.txt\" + \"e.csv\") + (\"c.csv\" + \"d.txt\")))",
+            "pd.read_csv(((\"a.csv\" + \"b.txt\") + (\"c.csv\" + \"d.txt\" + \"e.csv\")))",
+            "os.path.join(((\"a\" + \"b\") + (\"c\" + \"d.csv\")))",
+            "os.path.join(\"/r\", ((\"a\" + \"b\") + \"q\" + (\"c\" + \"/d.csv\")))",
+            "open((\"a.csv\" + (\"b.txt\" + \"c.csv\")), mode=\"w\")",
+            "open(x, ((\"w\" + \"r\") + (\"a\" + \"b\")))",
+            "f(Path((\"a\" + \"b.csv\")), Path(\"c.csv\")).to_csv(((\"d.csv\" + \"e\") + \"f\"))",
+            // Paths that Neutral calls name, passed up by bare parentheses.
+            "open(((Path(\"a.csv\"), Path(\"b.csv\")), (Path(\"c.csv\"), Path(\"d.csv\"), Path(\"e.csv\"))))",
+            "open(((Path(\"a.csv\"), Path(\"b.csv\"), Path(\"c.csv\")), (Path(\"d.csv\"), Path(\"e.csv\"))))",
+            "df.to_csv((Path(\"a.csv\"), (Path(\"b.csv\"), (Path(\"c.csv\"), Path(\"d.csv\")))))",
+        ] {
+            sources.push(format!("x = {s}\n"));
+            sources.push(format!("x = {}", &s[..s.len() - 2]));
+        }
+        for lang in langs {
+            for s in &sources {
+                assert_eq!(
+                    engine_facts(lang, s, false),
+                    engine_facts(lang, s, true),
+                    "{} {s:?}",
+                    lang.name()
+                );
+            }
+        }
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/edge_graph_code");
+        let mut checked = 0;
+        let mut files = Vec::new();
+        let mut dirs = vec![dir];
+        while let Some(d) = dirs.pop() {
+            for entry in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        for path in files {
+            let Some(lang) = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .and_then(language_of)
+            else {
+                continue;
+            };
+            if lang == Lang::Sql {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                engine_facts(lang, &src, false),
+                engine_facts(lang, &src, true),
+                "{path:?}"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5, "{checked} code fixtures");
+    }
+
+    /// Nested bare parentheses that each hold a string, a long string
+    /// inside many open parentheses, nested calls, a long dotted call, and
+    /// a run of `Path(].open(` with no `)`: each took time that grew with
+    /// the square of its size (found by `fuzz_tests`: `code_rust`, and by
+    /// the pair probe).
+    #[test]
+    fn deep_frames_and_long_chains_take_linear_time() {
+        let long = " ".repeat(200_000);
+        let cases = [
+            (
+                "nested strings",
+                format!("x = {}\n", "(\"a\" ".repeat(50_000)),
+            ),
+            (
+                "nested paths",
+                format!("x = {}\n", "(\"a.csv\" ".repeat(50_000)),
+            ),
+            (
+                "open parens and a long string",
+                format!("x = {}\"{long}x.csv\"\n", "(".repeat(20_000)),
+            ),
+            (
+                "nested calls",
+                format!("x = {}\n", "f(\"a.csv\", ".repeat(50_000)),
+            ),
+            (
+                "nested neutral calls",
+                format!("x = {}\n", "(Path(\"a.csv\") ".repeat(30_000)),
+            ),
+            (
+                "dotted call",
+                format!("x = {}f(\"a.csv\")\n", "a.".repeat(200_000)),
+            ),
+            (
+                "chained open",
+                format!("x = {}\n", "Path(\"a.csv\"].open(".repeat(30_000)),
+            ),
+        ];
+        for (what, src) in &cases {
+            for lang in [Lang::Python, Lang::Js, Lang::Rust] {
+                within(
+                    Duration::from_secs(10),
+                    &format!("{what} ({})", lang.name()),
+                    || {
+                        let _ = analyze(lang, src);
+                    },
+                );
+            }
         }
     }
 }
