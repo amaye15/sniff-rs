@@ -93,8 +93,9 @@ Pitfalls:
   - `tools/xtask` holds the verification helpers `compare`, `sweep` and
     `features`, and `homebrew`, which renders the Homebrew formula in the
     release workflow (see its README). It is `std` only.
-  - `tools/oracles` holds the vector and fixture generators and the
-    independent checks, one subcommand each
+  - `tools/oracles` holds the vector and fixture generators, and the
+    independent checks of each feature (`<name>-check`), one subcommand
+    each
     (`cargo run --release --manifest-path tools/oracles/Cargo.toml -- <name> generate|compare`;
     see its README). Its tests check that every committed vector file is
     its generator's output. `ddl-vectors` needs throwaway PostgreSQL and
@@ -102,9 +103,6 @@ Pitfalls:
   - `tools/gen_*` crates generate tables and fixtures: `gen_cjk_tables`,
     `gen_bench_fixtures` (the benchmark data) and `gen_scale` (the scale
     inputs).
-  - The `tools/check_*.py` scripts (old graph oracles) are the last Python
-    files. Do not run them, change them or add to them; phase 0d-3
-    replaces them (`docs/plans/00d-no-python.md`).
 - `docs/history/` holds the full design and verification record, one file
   per topic (index below). `docs/plans/` holds specs for work in progress.
 

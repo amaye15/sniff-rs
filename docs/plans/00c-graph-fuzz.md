@@ -86,3 +86,37 @@ exact entry points with `grep`; the names below are where to start.
 - `CHANGELOG.md`, `[Unreleased]` / Fixed: one line per real finding.
 - `docs/history/34-graph-parser-fuzzing.md`: the method, the iteration
   counts, each finding and its fix.
+
+## Also: `.msg` recipients that are dropped (found in 0d-3)
+
+`msg-check` in `tools/oracles` found that three real `.msg` files from the
+`msg_parser` crate's data folder (`test_email.msg`, `test_email_1.msg`,
+`test_email_2.msg`) give fewer `To` recipients in sniff-rs than their
+recipient tables hold. In two of them, the dropped recipient is the
+sender, and its display name equals its email address. A `.eml` file with
+the same headers keeps both addresses, so the loss is in
+`msg_to_rfc822` (`src/xlsx_support.rs`).
+
+The planner's hypothesis, which you must check before you fix anything:
+- The recipient storage has no `PR_SMTP_ADDRESS` (0x39FE).
+- Its `PR_EMAIL_ADDRESS` (0x3003) is an Exchange DN of type `EX`, with no
+  `@`, so it is rejected.
+- `msg_mailbox` then gets a name and no address, and writes `"name"`, a
+  quoted display name with no address.
+- The display name is itself an email address, and `address_list`
+  downstream sees a group or name with no address and drops it.
+
+Fix the cause you find. For this hypothesis, the fix is: when there is no
+usable address but the display name is a valid email address (use
+`is_email`), use the display name as the address. Also check the other
+MAPI properties that can hold the SMTP address of a recipient or sender
+(for example `PidTagRecipientDisplayName` 0x5FF6, the `PidLidEmail*`
+named properties, and the sender's 0x5D01/0x5D02), and use them if they
+are present.
+
+Verify with `cargo run --release --manifest-path tools/oracles/Cargo.toml
+-- msg-check` on the committed files and on the eight real files (see
+`tools/oracles/README.md`): the `To` lists must match the recipient
+tables. This fix changes output only for `.msg` files with this shape;
+`xtask compare` must name each changed fixture, if any, and the history
+doc must say why.
