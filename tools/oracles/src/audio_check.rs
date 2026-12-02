@@ -298,10 +298,7 @@ fn expected_from_lofty(path: &Path, kind: &str) -> Result<Vec<(String, String)>,
             None
         };
         let split = |key: ItemKey| -> Vec<&str> {
-            let own: Vec<&str> = tag
-                .get_strings(key.clone())
-                .flat_map(|v| v.split('\0'))
-                .collect();
+            let own: Vec<&str> = tag.get_strings(key).flat_map(|v| v.split('\0')).collect();
             match v1 {
                 Some(old) if own.iter().all(|s| s.trim().is_empty()) => {
                     old.get_strings(key).collect()

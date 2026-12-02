@@ -139,6 +139,10 @@ fn value(kind: &str, rng: &mut PyRandom, i: usize) -> String {
     }
 }
 
+/// A canonical column name to the tables that hold it: the files of one
+/// schema, their count and the class of the column.
+type Holders = BTreeMap<String, Vec<(Vec<String>, usize, &'static str)>>;
+
 /// A table: its name and its columns as `(spelled name, kind)`.
 pub type Tables = Vec<(String, Vec<(String, &'static str)>)>;
 
@@ -272,8 +276,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .push(f.clone());
         }
         // canon name -> (the files of one schema, their count, the class)
-        let mut holders: BTreeMap<String, Vec<(Vec<String>, usize, &'static str)>> =
-            BTreeMap::new();
+        let mut holders: Holders = BTreeMap::new();
         for (key, fs) in &twins {
             for c in key {
                 if generic(c) {

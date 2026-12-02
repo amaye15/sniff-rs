@@ -72,9 +72,13 @@ fn quoted_printable(body: &str) -> String {
         let bytes = line.as_bytes();
         for (i, &b) in bytes.iter().enumerate() {
             let last = i + 1 == bytes.len();
-            let piece = if (b == b' ' || b == b'\t') && last {
-                format!("={b:02X}")
-            } else if b == b'=' || b < 32 && b != b'\t' || b > 126 {
+            // A space or tab at the end of a line, an equals sign, a control
+            // character and every byte above 126 are written as `=XX`.
+            let piece = if ((b == b' ' || b == b'\t') && last)
+                || b == b'='
+                || (b < 32 && b != b'\t')
+                || b > 126
+            {
                 format!("={b:02X}")
             } else {
                 (b as char).to_string()

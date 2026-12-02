@@ -118,10 +118,12 @@ fn mysql_catalog(srv: &Servers, db: &str) -> Result<Vec<Value>, String> {
         let [t, cn, _c, rt] = f[..] else {
             return Err(format!("a key row: {line:?}"));
         };
-        if cn != "PRIMARY" && !rt.is_empty() && seen.insert((t.to_string(), cn.to_string())) {
-            if let Some(entry) = cat.get_mut(t) {
-                entry.1.push(serde_json::json!({ "table": rt }));
-            }
+        if cn != "PRIMARY"
+            && !rt.is_empty()
+            && seen.insert((t.to_string(), cn.to_string()))
+            && let Some(entry) = cat.get_mut(t)
+        {
+            entry.1.push(serde_json::json!({ "table": rt }));
         }
     }
     Ok(cat

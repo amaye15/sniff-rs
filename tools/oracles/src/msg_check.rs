@@ -78,8 +78,10 @@ fn string_property(cf: &mut cfb::CompoundFile<std::fs::File>, dir: &str, pid: u1
     if let Ok(mut s) = cf.open_stream(format!("{dir}/__substg1.0_{pid:04X}001F")) {
         let _ = s.read_to_end(&mut data);
         let units: Vec<u16> = data
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         return String::from_utf16_lossy(&units)
             .trim_end_matches('\0')
@@ -109,7 +111,7 @@ fn recipients(path: &Path) -> Result<Vec<Recipient>, String> {
         if let Ok(mut s) = cf.open_stream(format!("{dir}/__properties_version1.0")) {
             let mut props = Vec::new();
             let _ = s.read_to_end(&mut props);
-            for entry in props.get(8..).unwrap_or(&[]).chunks_exact(16) {
+            for entry in props.get(8..).unwrap_or(&[]).as_chunks::<16>().0 {
                 let tag = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
                 if tag == 0x0C15_0003 {
                     kind = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);

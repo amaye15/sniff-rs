@@ -280,10 +280,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             c.retain(|e, _| nodes.contains(e));
         }
         want_authors.retain(|_, c| !c.is_empty());
-        if opts.broken && seed == 0 {
-            if let Some(k) = want_together.keys().next().cloned() {
-                *want_together.get_mut(&k).unwrap() += 1;
-            }
+        if opts.broken
+            && seed == 0
+            && let Some(k) = want_together.keys().next().cloned()
+        {
+            *want_together.entry(k).or_default() += 1;
         }
         pairs_seen += want_together.len();
         author_facts += want_authors.values().map(|c| c.len()).sum::<usize>();

@@ -481,10 +481,10 @@ fn expected(f: &Folder) -> Expected {
                 .filter(|(_, rr)| rr == r)
                 .map(|(file, _)| file.clone()),
         );
-        if all_files.len() >= 2 || d.card {
-            if let Some(primary) = d.emails.iter().next() {
-                nodes.insert(primary.clone(), r.clone());
-            }
+        if (all_files.len() >= 2 || d.card)
+            && let Some(primary) = d.emails.iter().next()
+        {
+            nodes.insert(primary.clone(), r.clone());
         }
     }
     let root_to_primary: BTreeMap<&String, &String> = nodes.iter().map(|(p, r)| (r, p)).collect();
@@ -703,7 +703,12 @@ mod tests {
         assert_eq!(tidy("Jane Smith"), "Jane Smith");
     }
 
-    fn folder(refs: &[(&str, &[(&str, Option<&str>)])], authors: &[(&str, &str)]) -> Folder {
+    /// An address with the display name that a file gives it.
+    type Named<'a> = (&'a str, Option<&'a str>);
+    /// A file and the addresses that it names.
+    type Listed<'a> = (&'a str, &'a [Named<'a>]);
+
+    fn folder(refs: &[Listed], authors: &[(&str, &str)]) -> Folder {
         Folder {
             refs: refs
                 .iter()

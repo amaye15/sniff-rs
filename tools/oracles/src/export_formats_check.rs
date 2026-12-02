@@ -97,7 +97,7 @@ fn value(rng: &mut PyRandom, big: bool, texts: &[String]) -> Sql {
             0.0,
             1.5,
             -2.25,
-            3.141592653589793,
+            std::f64::consts::PI,
             1e-300,
             1e300,
             rng.uniform(-1e6, 1e6),
@@ -146,7 +146,7 @@ fn writer_case(
     for t in 0..rng.randint(1, 4) {
         let ncols = rng.randint(1, 6);
         let alias = rng.random() < 0.5;
-        let nrows = if idx % 7 == 0 {
+        let nrows = if idx.is_multiple_of(7) {
             *rng.choice(&[0, 1, 5, 40, 200, 3000, 20000, 60000])
         } else {
             *rng.choice(&[0, 1, 5, 40, 200, 1500])
@@ -607,9 +607,7 @@ fn check_jsonld(out: &Path, g: &Value) -> Result<bool, String> {
             .collect();
         want.sort();
         want.dedup();
-        ok &= links
-            .get(&key)
-            .is_some_and(|all| all.iter().any(|e| *e == want));
+        ok &= links.get(&key).is_some_and(|all| all.contains(&want));
     }
     Ok(ok)
 }
