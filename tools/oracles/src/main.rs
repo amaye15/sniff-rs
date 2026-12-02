@@ -12,6 +12,7 @@ mod columns_check;
 mod common;
 mod ddl_vectors;
 mod derived_check;
+mod doc_text_check;
 mod eml_check;
 mod export_formats_check;
 mod exports_check;
@@ -22,6 +23,7 @@ mod git_check;
 mod image_fixtures;
 mod images_check;
 mod live_db_check;
+mod msg_check;
 mod msg_fixtures;
 mod people_check;
 mod people_vectors;
@@ -154,6 +156,11 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "[--seeds N]   a .eml file reads like the same message in an mbox (mail-parser)",
     ),
     (
+        "msg-check",
+        msg_check::run,
+        "[FILE.msg...]   Outlook .msg files against msg_parser",
+    ),
+    (
         "people-check",
         people_check::run,
         "[--seeds N]   graph --people against a union-find over mail-parser and ical",
@@ -192,6 +199,11 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "audio-check",
         audio_check::run,
         "[--example PATH] [--files N]   audio tags against lofty",
+    ),
+    (
+        "doc-text-check",
+        doc_text_check::run,
+        "[--docs N] [--soffice PATH]   document text against LibreOffice (needs soffice)",
     ),
     (
         "live-db-check",
