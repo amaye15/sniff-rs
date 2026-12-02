@@ -1524,12 +1524,39 @@ fn shapes(n: usize) -> Vec<(&'static str, String)> {
         ("quote-pair", rep("\"a\"")),
         ("brace-pair", rep("{}")),
         ("paren-pair", rep("()")),
+        ("unicode-escape", rep("\"\\u{")),
+        ("unicode-escape-in-string", format!("\"{}", "\\u{".repeat(n / 3))),
+        ("hex-escape", rep("\\x")),
+        ("jinja-block", rep("{% x %}")),
+        ("jinja-expr", rep("{{ ref('a') }}")),
+        ("jinja-open", rep("{%")),
+        ("markup-comment", rep("<!--")),
+        ("markup-end", rep("-->")),
+        ("cdata", rep("<![CDATA[")),
+        ("entity", rep("&#")),
+        ("entity-named", rep("&amp;")),
+        ("close-tag", rep("</")),
+        ("tag-attribute", rep("<a href=\"")),
+        ("text-paragraph", rep("<text:p>x")),
+        ("rtf-group", rep("{\\*\\x")),
+        ("rtf-control", rep("\\par ")),
+        ("rtf-escape", rep("\\'e9")),
+        ("rtf-unicode", rep("\\u1234?")),
+        ("at-quote", rep("a@b.co\"")),
+        ("angle-address", rep("<a@b.co>")),
+        ("sheet-ref", rep("'a'!")),
+        ("sheet-bracket", rep("[1]")),
+        ("copy-block", format!("COPY t FROM stdin;\n{}", "1\t2\n".repeat(n / 4))),
+        ("heredoc", rep("<<EOF\n")),
+        ("raw-string", rep("r#\"")),
+        ("triple-quote", rep("\"\"\"")),
     ]
 }
 
-/// The smallest of three timings of `run`.
+
+/// The smallest of two timings of `run`.
 fn time_min(run: &dyn Fn(&str), text: &str) -> Duration {
-    (0..3)
+    (0..2)
         .map(|_| {
             let t = Instant::now();
             run(text);
@@ -1539,30 +1566,46 @@ fn time_min(run: &dyn Fn(&str), text: &str) -> Duration {
         .unwrap_or_default()
 }
 
-/// Prints the shapes for which a target takes more than `ratio_limit` times
-/// longer on four times the input. Linear code gives a ratio near 4.
+/// Times `run` on every hostile shape at two sizes, one four times the
+/// other. Linear code takes about four times as long on the larger one. A
+/// shape whose time grows by more than seven times, and takes longer than
+/// 150 ms, is superlinear: the line is printed at once and returned.
 fn probe(label: &str, run: &dyn Fn(&str)) -> Vec<String> {
-    let (small, big) = (15_000usize, 60_000usize);
+    let (small, big) = (10_000usize, 40_000usize);
     let small_shapes = shapes(small);
     let big_shapes = shapes(big);
     let mut flagged = Vec::new();
     for ((name, a), (_, b)) in small_shapes.iter().zip(&big_shapes) {
-        let (t1, t2) = (time_min(run, a), time_min(run, b));
+        let t1 = time_min(run, a);
+        if t1 > Duration::from_millis(1500) {
+            let line = format!("{label} / {name}: {:.3}s at {small} (too slow to scale)", t1.as_secs_f64());
+            println!("{line}");
+            flagged.push(line);
+            continue;
+        }
+        let t2 = time_min(run, b);
         let ratio = t2.as_secs_f64() / t1.as_secs_f64().max(1e-4);
         if ratio > 7.0 && t2 > Duration::from_millis(150) {
-            flagged.push(format!(
+            let line = format!(
                 "{label} / {name}: {:.3}s at {small}, {:.3}s at {big} (x{ratio:.1})",
                 t1.as_secs_f64(),
                 t2.as_secs_f64()
-            ));
+            );
+            println!("{line}");
+            flagged.push(line);
         }
     }
+    println!("probe done: {label}");
     flagged
+}
+
+fn finish_probe(flagged: Vec<String>) {
+    assert!(flagged.is_empty(), "superlinear:\n{}", flagged.join("\n"));
 }
 
 #[test]
 #[ignore = "a timing probe for a quiet machine; run it by hand"]
-fn scaling_probe_text_targets() {
+fn scaling_probe_code() {
     use crate::code_facts::{Lang, analyze};
     let mut flagged: Vec<String> = Vec::new();
     for (name, lang) in [
@@ -1581,6 +1624,13 @@ fn scaling_probe_text_targets() {
     flagged.extend(probe("sql_refs", &|t| {
         let _ = crate::code_facts::sql_refs(t);
     }));
+    finish_probe(flagged);
+}
+
+#[test]
+#[ignore = "a timing probe for a quiet machine; run it by hand"]
+fn scaling_probe_people_sql_git() {
+    let mut flagged: Vec<String> = Vec::new();
     flagged.extend(probe("address_list", &|t| {
         let _ = crate::people_facts::address_list(t);
     }));
@@ -1597,6 +1647,13 @@ fn scaling_probe_text_targets() {
     flagged.extend(probe("git_log", &|t| {
         let _ = crate::git_history::parse_log(t);
     }));
+    finish_probe(flagged);
+}
+
+#[test]
+#[ignore = "a timing probe for a quiet machine; run it by hand"]
+fn scaling_probe_scan_regex_json() {
+    let mut flagged: Vec<String> = Vec::new();
     flagged.extend(probe("content_scan", &|t| {
         let mut acc = crate::content_scan::ContentAccumulator::new(true);
         acc.scan(t, t);
@@ -1614,9 +1671,7 @@ fn scaling_probe_text_targets() {
         r"(?i)inv-\d+",
         r"(a|b)*c",
         r"\b\w+@\w+\.com\b",
-        r"a*b|a",
         r"((a*)*)*b",
-        r"(a?){30}a{30}",
     ]
     .iter()
     .map(|p| crate::regex_lite::Regex::new(p).unwrap())
@@ -1626,10 +1681,35 @@ fn scaling_probe_text_targets() {
             let _ = re.find_all(t);
         }
     }));
+    finish_probe(flagged);
+}
+
+#[test]
+#[ignore = "a timing probe for a quiet machine; run it by hand"]
+fn scaling_probe_regex_matches_many() {
+    // Patterns that match at many places, which is where a find-all loop can
+    // read the same text again and again.
+    let regexes: Vec<crate::regex_lite::Regex> = [r"a*b|a", r"a+?", r"(a?){30}a{30}", r"\w*x|\w"]
+        .iter()
+        .map(|p| crate::regex_lite::Regex::new(p).unwrap())
+        .collect();
+    let mut flagged = Vec::new();
+    for (i, re) in regexes.iter().enumerate() {
+        flagged.extend(probe(&format!("regex many {i}"), &|t| {
+            let _ = re.find_all(t);
+        }));
+    }
+    finish_probe(flagged);
+}
+
+#[test]
+#[ignore = "a timing probe for a quiet machine; run it by hand"]
+fn scaling_probe_documents() {
     let scratch = Scratch::new("probe");
     let docx = zip_entries("edge_graph_sources/report.docx");
     let odt = zip_entries("edge_graph_sources/report.odt");
     let (epub, chapter) = epub_part(&[".xhtml", ".html"]);
+    let mut flagged = Vec::new();
     for (label, ext, entries, part) in [
         ("docx", "docx", &docx, "word/document.xml"),
         ("odt", "odt", &odt, "content.xml"),
@@ -1647,6 +1727,117 @@ fn scaling_probe_text_targets() {
         let path = scratch.file("doc.rtf", format!("{{\\rtf1 {t}}}").as_bytes());
         read_document(&path);
     }));
-    println!("{}", flagged.join("\n"));
-    assert!(flagged.is_empty(), "superlinear:\n{}", flagged.join("\n"));
+    finish_probe(flagged);
+}
+
+// TEMPORARY: dump the recipient storages of the .msg files in SNIFF_MSG_DIR.
+#[cfg(feature = "xlsx")]
+#[test]
+#[ignore = "temporary diagnostic"]
+fn scratch_msg_dump() {
+    use crate::xlsx_support::{CfbFile, msg_to_rfc822};
+    let dir = std::env::var("SNIFF_MSG_DIR").unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "msg"))
+        .collect();
+    names.sort();
+    for p in names {
+        println!("=== {}", p.file_name().unwrap().to_string_lossy());
+        let Ok(mut cfb) = CfbFile::open(&p) else {
+            println!("  not a compound file");
+            continue;
+        };
+        let top = cfb.children_of(0);
+        // Every storage of the file with its path, to see nested messages.
+        let mut stack = vec![(0usize, String::new())];
+        while let Some((id, path)) = stack.pop() {
+            for c in cfb.children_of(id) {
+                if let Some((n, true)) = cfb.entry_info(c).map(|(n, s)| (n.to_string(), s)) {
+                    let full = format!("{path}/{n}");
+                    if n.starts_with("__recip_version1.0_#") || n.starts_with("__attach") {
+                        println!("  storage {full}");
+                    }
+                    stack.push((c, full));
+                }
+            }
+        }
+        for &c in &top {
+            if let Some((n, false)) = cfb.entry_info(c).map(|(n, s)| (n.to_string(), s))
+                && n.starts_with("__substg1.0_")
+            {
+                let bytes = cfb.read_entry(c).unwrap_or_default();
+                let shown = if n.ends_with("001F") {
+                    let u: Vec<u16> = bytes
+                        .chunks_exact(2)
+                        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                        .collect();
+                    String::from_utf16_lossy(&u)
+                } else if n.ends_with("001E") {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                } else {
+                    format!("{} bytes", bytes.len())
+                };
+                let id = &n[12..16];
+                if matches!(
+                    id,
+                    "007D" | "0C1A" | "0C1E" | "0C1F" | "0042" | "0044" | "0064" | "0065"
+                        | "5D01" | "5D02" | "5D07" | "5D0A" | "0040" | "0E04" | "0E03" | "0E02"
+                ) || id.starts_with("80")
+                {
+                    println!("  top {n}: {:?}", shown.chars().take(300).collect::<String>());
+                }
+            }
+        }
+        let mut storages = Vec::new();
+        for &c in &top {
+            if let Some((n, true)) = cfb.entry_info(c).map(|(n, s)| (n.to_string(), s)) {
+                storages.push((c, n));
+            }
+        }
+        for (c, n) in storages {
+            if !n.starts_with("__recip_version1.0_#") {
+                continue;
+            }
+            println!("  {n}");
+            for id in cfb.children_of(c) {
+                let Some((name, false)) = cfb.entry_info(id).map(|(n, s)| (n.to_string(), s))
+                else {
+                    continue;
+                };
+                let bytes = cfb.read_entry(id).unwrap_or_default();
+                let shown = if name.ends_with("001F") {
+                    let u: Vec<u16> = bytes
+                        .chunks_exact(2)
+                        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                        .collect();
+                    format!("{:?}", String::from_utf16_lossy(&u))
+                } else if name.ends_with("001E") {
+                    format!("{:?}", String::from_utf8_lossy(&bytes))
+                } else if name == "__properties_version1.0" {
+                    let mut out = String::new();
+                    for rec in bytes.get(8..).unwrap_or(&[]).chunks_exact(16) {
+                        let tag = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+                        let v = i32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]);
+                        out.push_str(&format!(" {:04X}/{:04X}={v}", tag >> 16, tag & 0xFFFF));
+                    }
+                    out
+                } else {
+                    format!("{} bytes", bytes.len())
+                };
+                println!("      {name}: {shown}");
+            }
+        }
+        match msg_to_rfc822(&p) {
+            Ok(b) => {
+                let t = String::from_utf8_lossy(&b).into_owned();
+                for l in t.lines().take(8) {
+                    println!("  > {l}");
+                }
+            }
+            Err(e) => println!("  error: {e}"),
+        }
+    }
 }

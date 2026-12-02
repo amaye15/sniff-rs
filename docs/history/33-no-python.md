@@ -527,6 +527,14 @@ still agree where the plan decides them.
    it does not help to decide. This phase must not change the output of
    sniff-rs, so the cause is not found and nothing is changed. It is an open
    question (see the report).
+
+   **Correction (phase 0c).** The cause was in `msg-check`, not in
+   sniff-rs. The check read every `__recip_version1.0_#N` storage of the
+   file, and those include the recipients of an embedded message (an
+   attachment) deeper in the file. The recipient that seemed to be dropped
+   belongs to the embedded message. `msg-check` now reads the recipient
+   storages in the root only, and all eight real files agree. See
+   `docs/history/34-graph-parser-fuzzing.md`.
 3. **`msg_parser` does not read an ANSI body.** For
    `edge_msg_ansi_exchange.msg` the crate gives an empty body. The check
    reads the ANSI stream (`__substg1.0_1000001E`, code page 1252) itself

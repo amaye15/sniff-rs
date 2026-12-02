@@ -9,11 +9,12 @@
 //!
 //! * the recipient table, read straight from the compound file with `cfb`
 //!   (the recipient type `0x0C15`, the SMTP address `0x39FE`, else the plain
-//!   address `0x3003`), and the ANSI body stream when the other reader has no
-//!   body;
+//!   address `0x3003`) from the storages in the root of the file, and the
+//!   ANSI body stream when the other reader has no body;
 //! * `msg_parser`, a MAPI reader. It gives the subject, the date and the
 //!   Unicode body. Where its recipients differ from the table, the check
-//!   prints a note (it loses a recipient when two recipients share a name).
+//!   prints a note (it loses a recipient when two recipients share a name,
+//!   and it mixes in the recipients of an embedded message).
 //!
 //! Without arguments the check reads the committed
 //! `tests/fixtures/edge_msg_*.msg`. The old script used Python's
@@ -99,9 +100,19 @@ fn string_property(cf: &mut cfb::CompoundFile<std::fs::File>, dir: &str, pid: u1
 fn recipients(path: &Path) -> Result<Vec<Recipient>, String> {
     use std::io::Read;
     let mut cf = cfb::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Only the recipients of the message itself: its storages sit in the
+    // root. A message that has an embedded message as an attachment holds
+    // that message's recipients too, deeper down
+    // (`/__attach_version1.0_#0/__substg1.0_3701000D/__recip_version1.0_#0`),
+    // and `walk()` finds those as well. They are not recipients of this
+    // message.
     let mut dirs: Vec<String> = cf
         .walk()
-        .filter(|e| e.is_storage() && e.name().starts_with("__recip_version1.0_#"))
+        .filter(|e| {
+            e.is_storage()
+                && e.name().starts_with("__recip_version1.0_#")
+                && e.path().parent() == Some(Path::new("/"))
+        })
         .map(|e| e.path().to_string_lossy().to_string())
         .collect();
     dirs.sort();
@@ -169,14 +180,18 @@ fn problems(bin: &str, path: &Path, broken: bool) -> Result<(Vec<String>, Vec<St
             .iter()
             .filter(|r| r.kind == code)
             .map(|r| {
+                // The SMTP address, else the plain address, else a display
+                // name that is itself an address.
                 if r.smtp.contains('@') {
                     r.smtp.clone()
-                } else {
+                } else if r.email.contains('@') {
                     r.email.clone()
+                } else {
+                    r.name.clone()
                 }
             })
             .map(|a| a.to_lowercase())
-            .filter(|a| a.contains('@'))
+            .filter(|a| a.contains('@') && !a.contains(char::is_whitespace))
             .collect();
         let have = addresses(get(key).as_deref());
         if want != have {
@@ -264,6 +279,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         for name in [
             "edge_msg_ansi_exchange.msg",
             "edge_msg_basic.msg",
+            "edge_msg_name_is_address.msg",
             "edge_msg_unicode.msg",
         ] {
             files.push(Path::new("tests/fixtures").join(name));
@@ -321,6 +337,7 @@ mod tests {
         for name in [
             "edge_msg_ansi_exchange.msg",
             "edge_msg_basic.msg",
+            "edge_msg_name_is_address.msg",
             "edge_msg_unicode.msg",
         ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -4039,13 +4039,34 @@ fn msg_read_props(cfb: &mut CfbFile, children: &[usize], header: usize) -> MsgPr
     props
 }
 
+/// The SMTP address of a mailbox: `address` when it is one, else the
+/// display name when the name is itself an address. A message that has no
+/// SMTP address for a person (the Exchange address of type `EX` is a path
+/// such as `/o=Org/ou=Group/cn=Recipients/cn=id`) can still show the
+/// address as the name of the person.
+fn msg_address<'a>(name: Option<&'a str>, address: Option<&'a str>) -> Option<&'a str> {
+    address
+        .map(str::trim)
+        .filter(|a| a.contains('@') && !a.contains(char::is_whitespace))
+        .or_else(|| name.map(str::trim).filter(|n| is_email(n)))
+}
+
+/// The address in a text of the form `"Name" <address>` or `address`.
+fn msg_embedded_address(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if is_email(text) {
+        return Some(text);
+    }
+    let (open, close) = (text.rfind('<')?, text.rfind('>')?);
+    let inside = text.get(open + 1..close)?.trim();
+    (open < close && is_email(inside)).then_some(inside)
+}
+
 /// `"Name" <address>`, a bare address, or just a name; `None` when
 /// there is neither.
 fn msg_mailbox(name: Option<&str>, address: Option<&str>) -> Option<String> {
     let name = name.map(str::trim).filter(|n| !n.is_empty());
-    let address = address
-        .map(str::trim)
-        .filter(|a| a.contains('@') && !a.contains(char::is_whitespace));
+    let address = msg_address(name, address);
     match (name, address) {
         (Some(n), Some(a)) if !n.eq_ignore_ascii_case(a) => {
             let quoted = n.replace('\\', "\\\\").replace('"', "\\\"");
@@ -4083,6 +4104,33 @@ fn msg_filetime_date(ticks: u64) -> Option<String> {
     ))
 }
 
+/// The `From` mailbox of a message, from its string properties.
+///
+/// The sender (0x0C1A name, 0x5D01 SMTP address, else 0x0C1F address of
+/// an SMTP-typed or at-sign-bearing field) or else the person it is sent
+/// on behalf of (0x0042, 0x5D02, 0x0065). The first of the two that has an
+/// address; if neither has one, the first with a name (a name with no
+/// address is still the name of the sender).
+fn msg_sender(strings: &HashMap<u16, String>) -> Option<String> {
+    let text = |p: u16| strings.get(&p).map(String::as_str);
+    let from_addr = |smtp: u16, addr: u16, kind: u16| -> Option<&str> {
+        text(smtp).filter(|a| a.contains('@')).or_else(|| {
+            let a = text(addr)?;
+            (text(kind).is_some_and(|k| k.eq_ignore_ascii_case("SMTP")) || a.contains('@'))
+                .then_some(a)
+        })
+    };
+    let senders = [
+        (text(0x0C1A), from_addr(0x5D01, 0x0C1F, 0x0C1E)),
+        (text(0x0042), from_addr(0x5D02, 0x0065, 0x0064)),
+    ];
+    senders
+        .iter()
+        .find(|(n, a)| msg_address(*n, *a).is_some())
+        .and_then(|(n, a)| msg_mailbox(*n, *a))
+        .or_else(|| senders.iter().find_map(|(n, a)| msg_mailbox(*n, *a)))
+}
+
 /// Rewrites an Outlook `.msg` file as an RFC 5322 message (CRLF line
 /// ends, UTF-8): `From`, `To`, `Cc`, `Bcc`, `Subject`, `Date`,
 /// `Message-ID`, `In-Reply-To` and the plain-text body (the HTML body,
@@ -4099,17 +4147,7 @@ pub(crate) fn msg_to_rfc822(path: &Path) -> Result<Vec<u8>> {
     }
     let msg = msg_read_props(&mut cfb, &top, 32);
     let text = |p: u16| msg.strings.get(&p).map(String::as_str);
-    // The sender: the SMTP address when the message has one, else the
-    // plain address of an SMTP-typed or at-sign-bearing field.
-    let from_addr = |smtp: u16, addr: u16, kind: u16| -> Option<&str> {
-        text(smtp).or_else(|| {
-            let a = text(addr)?;
-            (text(kind).is_some_and(|k| k.eq_ignore_ascii_case("SMTP")) || a.contains('@'))
-                .then_some(a)
-        })
-    };
-    let from = msg_mailbox(text(0x0C1A), from_addr(0x5D01, 0x0C1F, 0x0C1E))
-        .or_else(|| msg_mailbox(text(0x0042), from_addr(0x5D02, 0x0065, 0x0064)));
+    let from = msg_sender(&msg.strings);
     let (mut to, mut cc, mut bcc) = (Vec::new(), Vec::new(), Vec::new());
     for &c in &top {
         let Some((name, true)) = cfb.entry_info(c).map(|(n, s)| (n.to_string(), s)) else {
@@ -4121,11 +4159,17 @@ pub(crate) fn msg_to_rfc822(path: &Path) -> Result<Vec<u8>> {
         let inside = cfb.children_of(c);
         let r = msg_read_props(&mut cfb, &inside, 8);
         let rt = |p: u16| r.strings.get(&p).map(String::as_str);
-        let address = rt(0x39FE).or_else(|| {
-            let a = rt(0x3003)?;
-            (rt(0x3002).is_some_and(|k| k.eq_ignore_ascii_case("SMTP")) || a.contains('@'))
-                .then_some(a)
-        });
+        // The SMTP address, else the plain address of an SMTP-typed or
+        // at-sign-bearing field, else the address that the recipient's
+        // display name (0x5FF6) carries.
+        let address = rt(0x39FE)
+            .filter(|a| a.contains('@'))
+            .or_else(|| {
+                let a = rt(0x3003)?;
+                (rt(0x3002).is_some_and(|k| k.eq_ignore_ascii_case("SMTP")) || a.contains('@'))
+                    .then_some(a)
+            })
+            .or_else(|| rt(0x5FF6).and_then(msg_embedded_address));
         let Some(mailbox) = msg_mailbox(rt(0x3001), address) else {
             continue;
         };
@@ -4186,4 +4230,96 @@ pub(crate) fn msg_to_rfc822(path: &Path) -> Result<Vec<u8>> {
     out.push_str(&body.replace("\r\n", "\n").replace('\n', "\r\n"));
     out.push_str("\r\n");
     Ok(out.into_bytes())
+}
+
+#[cfg(test)]
+mod msg_tests {
+    use super::*;
+
+    fn strings(pairs: &[(u16, &str)]) -> HashMap<u16, String> {
+        pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+    }
+
+    #[test]
+    fn a_mailbox_is_a_name_and_an_address() {
+        assert_eq!(
+            msg_mailbox(Some("Jane Smith"), Some("jane@example.org")).as_deref(),
+            Some("\"Jane Smith\" <jane@example.org>")
+        );
+        assert_eq!(
+            msg_mailbox(None, Some("jane@example.org")).as_deref(),
+            Some("jane@example.org")
+        );
+        assert_eq!(
+            msg_mailbox(Some("Jane Smith"), Some("/o=Org/ou=Group/cn=Recipients/cn=jane"))
+                .as_deref(),
+            Some("\"Jane Smith\"")
+        );
+        assert_eq!(msg_mailbox(None, Some("/o=Org/cn=jane")), None);
+        assert_eq!(msg_mailbox(Some("  "), None), None);
+    }
+
+    /// The display name of a person is their address, and the file has no
+    /// SMTP address for them (the Exchange address is a path). The name is
+    /// the address, and the header says so with no quotes around it.
+    #[test]
+    fn a_display_name_that_is_an_address_is_the_address() {
+        assert_eq!(
+            msg_mailbox(Some("jane@example.org"), None).as_deref(),
+            Some("jane@example.org")
+        );
+        assert_eq!(
+            msg_mailbox(Some("jane@example.org"), Some("/o=Org/cn=jane")).as_deref(),
+            Some("jane@example.org")
+        );
+        // A name that only has an at sign in it is not an address.
+        assert_eq!(
+            msg_mailbox(Some("Jane @ Acme"), None).as_deref(),
+            Some("\"Jane @ Acme\"")
+        );
+    }
+
+    #[test]
+    fn an_address_inside_a_display_name_is_found() {
+        assert_eq!(
+            msg_embedded_address("\"Accounts Testing\" <accounts@example.org>"),
+            Some("accounts@example.org")
+        );
+        assert_eq!(msg_embedded_address(" a@example.org "), Some("a@example.org"));
+        assert_eq!(msg_embedded_address("Accounts Testing"), None);
+        assert_eq!(msg_embedded_address("> a@example.org <"), None);
+        assert_eq!(msg_embedded_address("<>"), None);
+    }
+
+    #[test]
+    fn the_sender_is_the_first_person_who_has_an_address() {
+        // The sender has a name and an Exchange address only; the person it
+        // is sent for has an SMTP address (0x5D02): that one is the From.
+        let s = strings(&[
+            (0x0C1A, "Assistant"),
+            (0x0C1E, "EX"),
+            (0x0C1F, "/o=Org/ou=Group/cn=Recipients/cn=assistant"),
+            (0x0042, "Boss"),
+            (0x5D02, "boss@example.org"),
+        ]);
+        assert_eq!(
+            msg_sender(&s).as_deref(),
+            Some("\"Boss\" <boss@example.org>")
+        );
+        // The sender has an empty SMTP stream and an SMTP-typed address.
+        let s = strings(&[
+            (0x0C1A, "Jane"),
+            (0x5D01, ""),
+            (0x0C1E, "SMTP"),
+            (0x0C1F, "jane@example.org"),
+        ]);
+        assert_eq!(
+            msg_sender(&s).as_deref(),
+            Some("\"Jane\" <jane@example.org>")
+        );
+        // Neither has an address: the name of the sender stands alone.
+        let s = strings(&[(0x0C1A, "Old Sender"), (0x0042, "Other")]);
+        assert_eq!(msg_sender(&s).as_deref(), Some("\"Old Sender\""));
+        assert_eq!(msg_sender(&strings(&[])), None);
+    }
 }

@@ -154,3 +154,63 @@ fn random_patterns_and_texts_never_panic() {
         }
     }
 }
+
+// ---- Findings of the fuzz run of phase 0c (docs/history/34) ----
+
+/// Nested repeats of a body that emits no instruction: the size cap never
+/// applied, and the compiler counted 100 to the power of the depth. The
+/// first version did not return from this pattern.
+#[test]
+fn nested_repeats_of_an_empty_body_compile_at_once() {
+    let start = std::time::Instant::now();
+    for pattern in [
+        "(?:(?:(?:(?:(?:){100}){100}){100}){100}){100}",
+        "(?:(?:(?:(?:a{0}){100}){100}){100}){100}",
+        "((((((((((){100}){100}){100}){100}){100}){100}){100}){100}){100}){100}",
+    ] {
+        let re = Regex::new(pattern).unwrap();
+        // The body matches the empty string, so there is nothing to find.
+        assert!(re.matches_empty());
+        assert!(re.find_all("abc").is_empty());
+    }
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
+#[test]
+fn pattern_size_bombs_give_a_clean_error() {
+    for pattern in [
+        // A repeat count over 100.
+        "a{1000}{1000}".to_string(),
+        // 100 to the power of 3 instructions.
+        "(?:(?:a{100}){100}){100}".to_string(),
+        // Nesting over 64 groups deep.
+        format!("{}a{}", "(".repeat(100), ")".repeat(100)),
+        // A pattern over 512 characters.
+        "(".repeat(10_000),
+        "a".repeat(513),
+        format!("{}a{}", "(?:".repeat(200), ")".repeat(200)),
+    ] {
+        let start = std::time::Instant::now();
+        assert!(
+            Regex::new(&pattern).is_err(),
+            "{:?}",
+            &pattern[..20.min(pattern.len())]
+        );
+        assert!(start.elapsed().as_secs() < 5);
+    }
+}
+
+#[test]
+fn nested_stars_match_a_long_text_in_linear_time() {
+    let text = "a".repeat(100_000);
+    for pattern in ["(((a*)*)*)*", "(((a*)*)*)*b", "(a|a)*b", "(a*)*$"] {
+        let re = Regex::new(pattern).unwrap();
+        let start = std::time::Instant::now();
+        let _ = re.find_all(&text);
+        assert!(
+            start.elapsed().as_secs() < 20,
+            "{pattern}: {:?}",
+            start.elapsed()
+        );
+    }
+}

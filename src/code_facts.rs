@@ -163,11 +163,20 @@ fn unescape(raw: &[u8], raw_string: bool) -> String {
         return String::from_utf8_lossy(raw).into_owned();
     }
     let hex = |s: &[u8]| -> Option<u32> {
+        // No escape has more than 8 digits. A longer run is not one, and
+        // reading it would make a text of `\u{` runs take quadratic time.
+        if s.len() > 16 {
+            return None;
+        }
         std::str::from_utf8(s)
             .ok()
             .and_then(|h| u32::from_str_radix(h, 16).ok())
     };
     let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    // The `}` that the last `\u{` found, so a run of `\u{` with no `}` costs
+    // one scan and not one scan for each `\u{`.
+    let mut next_close: Option<usize> = None;
+    let mut no_close_left = false;
     let mut i = 0;
     while i < raw.len() {
         if raw[i] != b'\\' || i + 1 >= raw.len() {
@@ -187,11 +196,21 @@ fn unescape(raw: &[u8], raw_string: bool) -> String {
                 None => (None, 0),
             },
             b'u' if raw.get(i + 2) == Some(&b'{') => {
-                match raw[i + 3..].iter().position(|&x| x == b'}') {
-                    Some(end) => (
-                        hex(&raw[i + 3..i + 3 + end]).and_then(char::from_u32),
-                        end + 4,
-                    ),
+                let from = i + 3;
+                let close = if no_close_left {
+                    None
+                } else if let Some(p) = next_close.filter(|&p| p >= from) {
+                    Some(p)
+                } else {
+                    let found = raw[from..].iter().position(|&x| x == b'}').map(|e| from + e);
+                    match found {
+                        Some(p) => next_close = Some(p),
+                        None => no_close_left = true,
+                    }
+                    found
+                };
+                match close {
+                    Some(p) => (hex(&raw[from..p]).and_then(char::from_u32), p - from + 4),
                     None => (None, 0),
                 }
             }
@@ -432,12 +451,13 @@ fn merge_adjacent_strings(toks: &mut Vec<Tok>) {
             while depth > 0 && k > 0 && out[k - 1] == Tok::Newline {
                 k -= 1;
             }
-            if k > 0
-                && let Tok::Str(prev) = &out[k - 1]
-            {
-                let joined = format!("{prev}{next}");
-                out.truncate(k - 1);
-                out.push(Tok::Str(joined));
+            if k > 0 && matches!(out[k - 1], Tok::Str(_)) {
+                // Join in place: copying the whole string for each piece
+                // made a run of adjacent literals take quadratic time.
+                out.truncate(k);
+                if let Some(Tok::Str(prev)) = out.last_mut() {
+                    prev.push_str(next);
+                }
                 pending_nl = 0;
                 continue;
             }
@@ -1435,11 +1455,29 @@ enum SqlTok {
 fn dbt_pass(src: &str, refs: &mut Vec<SqlRef>) -> String {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
-    while let Some(open) = rest.find("{{").or_else(|| rest.find("{%")) {
+    // A search that finds nothing finds nothing in every later part of the
+    // text too. These flags remember that, so a text of many `{%` with no
+    // `{{`, or many `{{` with no `}}`, is read in linear time.
+    let mut no_expr_left = false;
+    let mut no_close_left = [false; 2];
+    loop {
+        let expr = if no_expr_left { None } else { rest.find("{{") };
+        no_expr_left = expr.is_none();
+        let Some(open) = expr.or_else(|| rest.find("{%")) else {
+            break;
+        };
         out.push_str(&rest[..open]);
         let is_expr = rest[open..].starts_with("{{");
         let close_pat = if is_expr { "}}" } else { "%}" };
-        let Some(end) = rest[open + 2..].find(close_pat) else {
+        let which = usize::from(!is_expr);
+        let end = if no_close_left[which] {
+            None
+        } else {
+            let found = rest[open + 2..].find(close_pat);
+            no_close_left[which] = found.is_none();
+            found
+        };
+        let Some(end) = end else {
             rest = &rest[open + 2..];
             continue;
         };
@@ -2202,4 +2240,251 @@ fn skip_balanced(t: &[SqlTok], open: usize) -> usize {
         i += 1;
     }
     t.len()
+}
+
+/// Regression tests for the findings of the fuzz run of phase 0c
+/// (docs/history/34-graph-parser-fuzzing.md).
+#[cfg(test)]
+mod fuzz_regressions {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The first version of `unescape`: each `\u{` looks for its own `}`.
+    fn reference_unescape(raw: &[u8], raw_string: bool) -> String {
+        if raw_string || !raw.contains(&b'\\') {
+            return String::from_utf8_lossy(raw).into_owned();
+        }
+        let hex = |s: &[u8]| -> Option<u32> {
+            std::str::from_utf8(s)
+                .ok()
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+        };
+        let mut out: Vec<u8> = Vec::new();
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] != b'\\' || i + 1 >= raw.len() {
+                out.push(raw[i]);
+                i += 1;
+                continue;
+            }
+            let c = raw[i + 1];
+            let (ch, used): (Option<char>, usize) = match c {
+                b'\\' | b'"' | b'\'' => (Some(c as char), 2),
+                b'n' => (Some('\n'), 2),
+                b't' => (Some('\t'), 2),
+                b'r' => (Some('\r'), 2),
+                b'0' => (Some('\0'), 2),
+                b'x' => match raw.get(i + 2..i + 4).and_then(hex) {
+                    Some(v) => (char::from_u32(v), 4),
+                    None => (None, 0),
+                },
+                b'u' if raw.get(i + 2) == Some(&b'{') => {
+                    match raw[i + 3..].iter().position(|&x| x == b'}') {
+                        Some(end) => (
+                            hex(&raw[i + 3..i + 3 + end]).and_then(char::from_u32),
+                            end + 4,
+                        ),
+                        None => (None, 0),
+                    }
+                }
+                b'u' => match raw.get(i + 2..i + 6).and_then(hex) {
+                    Some(v) => (char::from_u32(v), 6),
+                    None => (None, 0),
+                },
+                b'U' => match raw.get(i + 2..i + 10).and_then(hex) {
+                    Some(v) => (char::from_u32(v), 10),
+                    None => (None, 0),
+                },
+                _ => (None, 0),
+            };
+            match ch {
+                Some(ch) => {
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    i += used;
+                }
+                None => {
+                    out.push(b'\\');
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// The first version of `dbt_pass`: each search starts again at the
+    /// beginning of what is left.
+    fn reference_dbt_pass(src: &str, refs: &mut Vec<SqlRef>) -> String {
+        let mut out = String::with_capacity(src.len());
+        let mut rest = src;
+        while let Some(open) = rest.find("{{").or_else(|| rest.find("{%")) {
+            out.push_str(&rest[..open]);
+            let is_expr = rest[open..].starts_with("{{");
+            let close_pat = if is_expr { "}}" } else { "%}" };
+            let Some(end) = rest[open + 2..].find(close_pat) else {
+                rest = &rest[open + 2..];
+                continue;
+            };
+            let body = &rest[open + 2..open + 2 + end];
+            if is_expr {
+                let literals: Vec<&str> = body
+                    .split(['\'', '"'])
+                    .enumerate()
+                    .filter(|(i, _)| i % 2 == 1)
+                    .map(|(_, s)| s)
+                    .collect();
+                let call = body.trim_start().split('(').next().unwrap_or("").trim();
+                match (call, literals.as_slice()) {
+                    ("ref", [name]) | ("ref", [_, name]) => refs.push(SqlRef {
+                        table: (*name).to_string(),
+                        write: false,
+                        origin: "dbt ref".to_string(),
+                        statement: 0,
+                        fills: false,
+                    }),
+                    ("source", [schema, table]) => refs.push(SqlRef {
+                        table: format!("{schema}.{table}"),
+                        write: false,
+                        origin: "dbt source".to_string(),
+                        statement: 0,
+                        fills: false,
+                    }),
+                    _ => {}
+                }
+                out.push_str(" __jinja__ ");
+            } else {
+                out.push(' ');
+            }
+            rest = &rest[open + 2 + end + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Random strings from a small alphabet, the same on every run.
+    fn random_strings(alphabet: &[&str], count: usize, max_pieces: usize) -> Vec<String> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        (0..count)
+            .map(|_| {
+                let n = (next() % max_pieces as u64) as usize;
+                (0..n)
+                    .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn within(limit: Duration, what: &str, run: impl FnOnce()) {
+        let start = Instant::now();
+        run();
+        let took = start.elapsed();
+        assert!(took < limit, "{what} took {took:?}, the limit is {limit:?}");
+    }
+
+    #[test]
+    fn unescape_reads_the_escapes_it_knows() {
+        assert_eq!(
+            unescape(br"a\u{41}b\x41B\U00000043\n\\", false),
+            "aAbABC\n\\"
+        );
+        assert_eq!(unescape(br"\u{1F600}", false), "\u{1F600}");
+        // No `}`, or not hex: left as written.
+        assert_eq!(unescape(br"\u{41", false), r"\u{41");
+        assert_eq!(unescape(br"\u{zz}", false), r"\u{zz}");
+        assert_eq!(unescape(br"\u{\u{41}", false), r"\u{A");
+    }
+
+    #[test]
+    fn unescape_gives_what_the_first_version_gave() {
+        let pieces = [
+            "\\", "u", "{", "}", "x", "U", "4", "1", "F", "0", "n", "\"", "a", " ", "\\u{", "{41}",
+            "\\x4", "\\U0001", "é",
+        ];
+        for s in random_strings(&pieces, 4000, 24) {
+            assert_eq!(
+                unescape(s.as_bytes(), false),
+                reference_unescape(s.as_bytes(), false),
+                "{s:?}"
+            );
+        }
+    }
+
+    /// A string of 150,000 `\u{` with no `}` made the first version look to
+    /// the end of the string 150,000 times (found by `fuzz_tests`: the
+    /// token `\u{` repeated 10,000 times, in every language).
+    #[test]
+    fn a_run_of_unicode_escape_openers_takes_linear_time() {
+        let body = "\\u{".repeat(150_000);
+        for lang in [Lang::Python, Lang::Js, Lang::Java, Lang::Go, Lang::Rust, Lang::R] {
+            let src = format!("x = \"{body}\"\n");
+            within(Duration::from_secs(10), lang.name(), || {
+                let _ = analyze(lang, &src);
+            });
+        }
+        // The same run, ending in one `}`: one scan finds it for all.
+        let closed = format!("x = \"{body}41}}\"\n");
+        within(Duration::from_secs(10), "closed", || {
+            let _ = analyze(Lang::Python, &closed);
+        });
+    }
+
+    #[test]
+    fn adjacent_python_literals_are_one_string() {
+        let f = analyze(
+            Lang::Python,
+            "pd.read_csv(\"data/\" \"x\"\n    \".csv\")\nopen(\"a\" 'b.csv', \"w\")\n",
+        );
+        let paths: Vec<&str> = f.accesses.iter().map(|a| a.path.as_str()).collect();
+        assert_eq!(paths, ["data/x.csv", "ab.csv"]);
+    }
+
+    /// 300,000 adjacent literals: the first version copied the joined
+    /// string for each one.
+    #[test]
+    fn a_run_of_adjacent_python_literals_takes_linear_time() {
+        let src = format!("f = open({}\".csv\")\n", "\"abcdefgh\" ".repeat(300_000));
+        within(Duration::from_secs(10), "adjacent literals", || {
+            let _ = analyze(Lang::Python, &src);
+        });
+    }
+
+    #[test]
+    fn dbt_pass_gives_what_the_first_version_gave() {
+        let pieces = [
+            "{{", "}}", "{%", "%}", "{", "}", "%", " ", "ref(", "'a'", "\"b\"", ")", "source(",
+            ",", "x", "\n", "SELECT ", "{{ ref('m') }}", "{% if x %}",
+        ];
+        for s in random_strings(&pieces, 4000, 20) {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            let new = dbt_pass(&s, &mut a);
+            let old = reference_dbt_pass(&s, &mut b);
+            assert_eq!(new, old, "{s:?}");
+            assert_eq!(a, b, "{s:?}");
+        }
+    }
+
+    /// 100,000 `{{` with no `}}`, 100,000 `{%` blocks with no `{{`, and
+    /// 100,000 `{%` with no `%}` each made the first version search to the
+    /// end of the text for every opener (found by `fuzz_tests` in the
+    /// target `code_sql`, which did not finish).
+    #[test]
+    fn dbt_markers_in_long_runs_take_linear_time() {
+        for (what, src) in [
+            ("open braces", "{{".repeat(100_000)),
+            ("blocks", "{% x %}".repeat(100_000)),
+            ("open blocks", "{%".repeat(100_000)),
+            ("mixed", "{{ {% }} %}".repeat(30_000)),
+        ] {
+            within(Duration::from_secs(10), what, || {
+                let _ = sql_refs(&src);
+                let _ = analyze(Lang::Sql, &src);
+            });
+        }
+    }
 }

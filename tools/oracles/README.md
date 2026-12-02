@@ -170,12 +170,15 @@ Notes:
   uses, and a unit test pins it to a graph where the answer is `5/14`.
 - `export-formats-check` does not repeat the networkx read of the GEXF file,
   because no Rust crate reads GEXF. It reads the XML with `roxmltree`.
-- `msg-check` reads the three committed `.msg` files by default. It takes
+- `msg-check` reads the four committed `.msg` files by default. It takes
   other files as arguments, and `msg-check dump FILE...` prints what its two
   readers find. The `data` folder of the `msg_parser` crate (in the cargo
-  registry) holds eight real Outlook files. Five agree with sniff-rs. In
-  three the profile of sniff-rs shows fewer `To` recipients than the
-  recipient table holds (`docs/history/33-no-python.md`, finding 2).
+  registry) holds eight real Outlook files, and all eight agree with
+  sniff-rs. The check reads only the recipient storages in the root of the
+  file. Three of the files hold an embedded message as an attachment, and
+  its recipients sit deeper in the file. They are not recipients of the
+  outer message (`docs/history/34-graph-parser-fuzzing.md`, section "The
+  `.msg` recipients").
 - `images-check` leaves out the JPEG files that `jpeg-encoder` writes with a
   corrupt optimised Huffman table, and prints how many (finding 1 of the same
   doc).

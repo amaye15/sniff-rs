@@ -429,7 +429,16 @@ impl Compiler {
                 greedy,
             } => {
                 for _ in 0..*min {
+                    let before = self.prog.len();
                     self.emit(node)?;
+                    if self.prog.len() == before {
+                        // A body that emits nothing (`(?:)`, `a{0}`) emits
+                        // nothing however often it repeats. Counting the
+                        // repeats of nested empty bodies (`((?:){100}){100}`
+                        // and so on) would take 100 to the power of the
+                        // depth steps, and the size cap would never apply.
+                        break;
+                    }
                 }
                 let pick = |body: usize, exit: usize| {
                     if *greedy {

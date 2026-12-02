@@ -87,6 +87,22 @@ const MESSAGES: &[Msg] = &[
         message_id: None,
         ansi: true,
     },
+    // The people of this message have no SMTP address in the file. The
+    // display name of the first recipient is its address.
+    Msg {
+        file: "edge_msg_name_is_address.msg",
+        subject: "Names that are addresses",
+        body: "No recipient has an SMTP address.\r\n",
+        from_name: "Old Sender",
+        from_addr: None,
+        from_addr_ex: Some("/O=ORG/OU=EX/CN=RECIPIENTS/CN=OLDSENDER"),
+        to: &[("reader@example.org", None), ("Pat Lee", None)],
+        cc: &[("copy@example.org", None)],
+        bcc: &[],
+        date: Some(1_262_304_000),
+        message_id: None,
+        ansi: false,
+    },
 ];
 
 fn utf16(s: &str) -> Vec<u8> {
