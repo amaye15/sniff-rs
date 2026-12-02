@@ -1,5 +1,5 @@
 //! Reads a JSON description of tables on stdin and writes a SQLite database to
-//! the path given, for tools/check_export_formats.py.
+//! the path given, for `oracles export-formats-check` (tools/oracles).
 //!
 //!     cargo run --release --example sqlite_write -- OUT.sqlite < spec.json
 

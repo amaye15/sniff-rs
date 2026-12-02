@@ -1,5 +1,5 @@
 //! Prints, as JSON lines, the facts the knowledge graph reads from each file's
-//! own properties (author, camera, artist, album, ...), for tools/check_audio.py.
+//! own properties (author, camera, artist, album, ...), for `oracles audio-check` (tools/oracles).
 //!
 //!     cargo run --release --example file_meta -- FILE...
 //!

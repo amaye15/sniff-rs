@@ -1,5 +1,5 @@
 //! Prints, as JSON lines, the perceptual hash the knowledge graph gives each
-//! PNG or JPEG named on the command line, for tools/check_images.py.
+//! PNG or JPEG named on the command line, for `oracles images-check` (tools/oracles).
 //!
 //!     cargo run --release --example image_hash -- [--plane] FILE...
 //!

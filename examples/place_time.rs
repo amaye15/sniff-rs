@@ -1,5 +1,5 @@
 //! Prints, as JSON lines, the coarse places and days the knowledge graph reads
-//! from each file named on the command line, for tools/check_geotime.py.
+//! from each file named on the command line, for `oracles geotime-check` (tools/oracles).
 //!
 //!     cargo run --release --example place_time -- [--cell DEGREES] [--timeline] FILE...
 //!

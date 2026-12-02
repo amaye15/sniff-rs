@@ -2529,7 +2529,7 @@ mod image_hash {
     }
 
     /// The luma plane as the hash sees it: pixels for a PNG, one value
-    /// per 8x8 block for a JPEG. For tests and `tools/check_images.py`.
+    /// per 8x8 block for a JPEG. For tests and `oracles images-check` (tools/oracles).
     pub(super) fn plane(path: &Path) -> Option<Collect> {
         decode_into(path, |w, h| {
             Some(Collect {
@@ -5486,7 +5486,7 @@ pub(crate) fn file_facts(path: &Path) -> Vec<(String, String)> {
     file_metadata(path, &extension_of(&name))
 }
 
-/// What the graph reads of a document, for tools/check_doc_text.py.
+/// What the graph reads of a document, for `oracles doc-text-check` (tools/oracles).
 pub(crate) fn document_text(path: &Path) -> Option<Vec<String>> {
     let name = path
         .file_name()

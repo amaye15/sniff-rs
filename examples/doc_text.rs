@@ -1,5 +1,5 @@
 //! Prints the text the knowledge graph reads from each document named on the
-//! command line (one paragraph per line), for tools/check_doc_text.py.
+//! command line (one paragraph per line), for `oracles doc-text-check` (tools/oracles).
 //!
 //!     cargo run --release --example doc_text -- FILE...
 //!

@@ -26719,7 +26719,7 @@ mod people_facts_tests;
 
 /// The text the knowledge graph reads from a Word, PowerPoint, OpenDocument,
 /// EPUB or RTF document: one string per paragraph. Exists for
-/// `examples/doc_text.rs` and `tools/check_doc_text.py`; not a supported
+/// `examples/doc_text.rs` and `oracles doc-text-check`; not a supported
 /// interface.
 #[doc(hidden)]
 pub fn graph_document_text(path: &Path) -> Option<Vec<String>> {
@@ -26729,7 +26729,7 @@ pub fn graph_document_text(path: &Path) -> Option<Vec<String>> {
 /// The perceptual hash the graph gives a PNG or JPEG (64 bits), and, with
 /// `plane`, the brightness plane it was made from: `(width, height, bytes)`,
 /// pixels for a PNG and one value per 8x8 block for a JPEG. Used by
-/// `examples/image_hash.rs` and `tools/check_images.py`; not a supported
+/// `examples/image_hash.rs` and `oracles images-check`; not a supported
 /// interface.
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
@@ -26741,7 +26741,7 @@ pub fn graph_image_hash(
 }
 
 /// Writes a SQLite database from a JSON description, for
-/// `tools/check_export_formats.py`: `{"tables": [{"name", "sql", "rows":
+/// `oracles export-formats-check`: `{"tables": [{"name", "sql", "rows":
 /// [[rowid, [value, ...]], ...]}], "views": [[name, sql], ...]}`, a value
 /// being null, an integer, a float or a string. Not a supported interface.
 #[doc(hidden)]
@@ -26798,7 +26798,7 @@ pub fn graph_write_sqlite(spec: &str) -> std::result::Result<Vec<u8>, String> {
 
 /// The coarse places and days `--geo` / `--timeline` would give one file:
 /// grid-cell centres and `YYYY-MM-DD`. Used by `examples/place_time.rs` and
-/// `tools/check_geotime.py`; not a supported interface.
+/// `oracles geotime-check`; not a supported interface.
 #[doc(hidden)]
 pub fn graph_places_and_days(
     path: &Path,
@@ -26810,7 +26810,7 @@ pub fn graph_places_and_days(
 
 /// The (kind, value) facts the graph reads from a file's own properties:
 /// author, camera, artist, album, ... Used by `examples/file_meta.rs` and
-/// `tools/check_audio.py`; not a supported interface.
+/// `oracles audio-check`; not a supported interface.
 #[doc(hidden)]
 pub fn graph_file_metadata(path: &Path) -> Vec<(String, String)> {
     knowledge_graph::file_facts(path)
@@ -26826,7 +26826,7 @@ pub fn graph_file_metadata(path: &Path) -> Vec<(String, String)> {
 // each table's b-tree - leaf pages holding rows, interior pages above them
 // when a table needs more than one leaf, and overflow pages for a row larger
 // than a page can hold. Checked with `PRAGMA integrity_check` and by reading
-// every row back (tools/check_export_formats.py).
+// every row back (`oracles export-formats-check`).
 mod sqlite_writer;
 
 // --- SQL schema (DDL) reading, for the knowledge graph ---
