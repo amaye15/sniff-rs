@@ -27824,3 +27824,7 @@ mod arff_tests;
 
 #[cfg(test)]
 mod missing_percent_tests;
+
+// Hostile-input fuzzing of the graph-era parsers (docs/history/34).
+#[cfg(test)]
+mod fuzz_tests;

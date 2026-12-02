@@ -5486,6 +5486,13 @@ pub(crate) fn file_facts(path: &Path) -> Vec<(String, String)> {
     file_metadata(path, &extension_of(&name))
 }
 
+/// The count of sheets a formula names, for the fuzz tests of `fuzz_tests.rs`,
+/// which cannot reach `doc_text`.
+#[cfg(all(test, any(feature = "xlsx", feature = "npy")))]
+pub(crate) fn fuzz_formula_sheets(formula: &str) -> usize {
+    doc_text::formula_sheets(formula).len()
+}
+
 /// What the graph reads of a document, for `oracles doc-text-check` (tools/oracles).
 pub(crate) fn document_text(path: &Path) -> Option<Vec<String>> {
     let name = path
