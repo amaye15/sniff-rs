@@ -107,18 +107,90 @@ binary (default `target/release/sniff-rs`).
 the scene differ from the committed ones. Everything that the tests state
 (which files are linked) is the same.
 
+### Graph checks
+
+A graph check verifies one feature of `sniff-rs graph` (or of a command that
+reads a graph). It generates inputs, runs the `sniff-rs` binary on them, and
+compares what the binary reports with what an independent library, a real
+program or the generator's own plan says. A check prints one line for each
+seed, folder or file, and a summary line. It exits with status 1 when
+anything differs.
+
+Run a check from the repository root, after `cargo +nightly build --release`.
+Every check takes `--bin PATH` (default `target/release/sniff-rs`) and
+`--break`. The flag `--break` changes one expectation on purpose, so that you
+can see that the check fails. The size flag of each check has the default of
+the old script (`--seeds`, `--folders`, `--books`, `--docs` and so on).
+
+```bash
+$O columns-check --seeds 40
+$O queries-check --queries 40
+$O git-check --repos 25 --break      # exit status 1: the check can fail
+```
+
+Some checks run a helper program from the sniff-rs crate. Build the examples
+first: `cargo +nightly build --release --examples`.
+
+| Check | Verifies | Source of truth | Needs |
+|---|---|---|---|
+| `renames-check` | `same_column` links on planted renames (`--columns`) | the plan (the generator plants the answer) | nothing |
+| `versions-check` | `version_of` links from file names | the plan | nothing |
+| `unlinked-check` | `--unlinked-report` and `--links` | the links of `graph.json` | nothing |
+| `cjk-check` | `similar_to` in Chinese, Japanese, Korean and Thai | the plan (the topic of each document) | nothing |
+| `columns-check` | `--columns` nodes, `has_column`, `type_drift` | `csv` crate and a type inference | nothing |
+| `uses-column-check` | `uses_column` links | `sqlparser` | nothing |
+| `derived-check` | `derived_from` links from SQL and Python | `sqlparser`, `ruff_python_parser` | nothing |
+| `git-check` | `--git` authors and `changes_with` | the plan, with real `git` repositories | `git` |
+| `exports-check` | `exported_from` links (CSV files and a SQLite database) | the plan, `rusqlite`, `csv` | nothing |
+| `eml-check` | a `.eml` file reads as the same message in an mbox | `mail-parser` reads each written message | nothing |
+| `people-check` | `--people` nodes, `involves`, `authored_by`, `same_person` | a union-find over `mail-parser` and `ical` | nothing |
+| `msg-check` | Outlook `.msg` files | `msg_parser` | `.msg` files (the committed ones by default) |
+| `formula-refs-check` | sheet references of workbook formulas | `calamine` and the `formualizer-parse` tokenizer, and the plan | nothing |
+| `queries-check` | `search`, `neighbors`, `subgraph`, `communities` | SQLite FTS5 `bm25()` (`rusqlite`), `petgraph`, `jsonschema`, the modularity formula by hand | nothing |
+| `export-formats-check` | the SQLite writer, and the SQLite, GEXF, JSON-LD and Mermaid exports | `rusqlite` (real SQLite), `roxmltree`, `oxjsonld`, `merman-core` | `--example sqlite_write` |
+| `geotime-check` | `--geo` places and `--timeline` days, and the `near` links | `kamadak-exif`, `roxmltree`, `serde_json`, `mail-parser`, `rust_decimal` arithmetic | `--example place_time` |
+| `images-check` | PNG brightness planes, JPEG block means, `looks_like` links | `png` crate, `zune-jpeg`, `image_hasher` | `--example image_hash` |
+| `audio-check` | the artist, composer and album read from tags | `lofty` | `--example file_meta` |
+| `doc-text-check` | the text read from RTF, ODT, DOCX and EPUB | LibreOffice's own text export | LibreOffice (`soffice`), `--example doc_text` |
+| `live-db-check` | `--db` tables and declared joins | the catalogs of real PostgreSQL and MySQL servers | the two servers (see above), `psql`, `mysql` |
+
+Notes:
+
+- The draws of every check follow Python's `random.Random(seed)` (see
+  `src/pyrandom.rs`), so each seed makes the inputs that the old script made
+  from the same seed. Where the old script used NumPy, Pillow or a Python
+  library to write the files, the Rust check writes the same kind of file
+  with a Rust library, so the bytes differ.
+- `renames-check`, `versions-check`, `unlinked-check`, `cjk-check` and
+  `git-check` have no independent implementation in Rust that could replace
+  the old oracle, because the old oracle was the generator's own plan. Their
+  expected results are written by hand from the plan.
+- `queries-check` has no library for the modularity of a partition. It
+  computes the sum `L_c / m - (D_c / 2m)^2` from the definition that networkx
+  uses, and a unit test pins it to a graph where the answer is `5/14`.
+- `export-formats-check` does not repeat the networkx read of the GEXF file,
+  because no Rust crate reads GEXF. It reads the XML with `roxmltree`.
+- `images-check` writes its pictures with `image_fixtures::smooth_image`, a
+  picture generator of the same kind as the old NumPy one, so the numbers of
+  the `copies` part differ in detail from the old numbers.
+
 ## Tests
 
 ```bash
 cargo test --manifest-path tools/oracles/Cargo.toml
 ```
 
-The tests need no server and no sniff-rs binary. CI runs them in the `tools`
-job, with `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+The tests need no server, no LibreOffice, no network and no sniff-rs binary.
+CI runs them in the `tools` job, with `cargo fmt --check` and `cargo clippy
+--all-targets -- -D warnings`. They cover the helpers of the graph checks:
+the writers (PNG, ID3, mail, workbook), the expected-result code (the
+union-find of `people-check`, the modularity formula, the cell arithmetic of
+`geotime-check`), and the reading of each written file by its independent
+reader.
 
 ## Adding a check
 
 Add `src/<check>.rs` with a `pub fn run(args: &[String]) -> Result<(), String>`,
 declare the module and add a line to `CHECKS` in `src/main.rs`, and add a
-row to the table above. Phase 0d-3 adds one check for each of the old
-`tools/check_*.py` scripts.
+row to the table above. Parse the arguments with `common::parse_opts`, which
+gives every check the `--bin` and `--break` flags.

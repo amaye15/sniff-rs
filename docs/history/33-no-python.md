@@ -411,3 +411,190 @@ All of these ran on the branch, after the rebase onto the current `main`
   reads the cards.
 - The people vectors are drawn again from a seeded pool, as explained above.
 - The Vorbis clip is a data file, as explained above.
+
+## Part 0d-3: the graph oracles
+
+### What changed
+
+- Twenty checks in `tools/oracles` replace the twenty `tools/check_*.py`
+  scripts. Each check is a module (`src/<name>_check.rs`) and a subcommand
+  (`oracles <name>-check`). The README of the crate lists each check, what
+  it needs and how to run it.
+- Every check draws its inputs from the seed of its old script. The module
+  `src/pyrandom.rs` (from part 0d-2) gained `shuffle`, `randrange`,
+  `getrandbits`, `uniform` and a signed `randint`. Unit tests pin the new
+  methods to known values of Python's `random` module. For the checks whose
+  generator draws only numbers, the same seed gives the same folder as the
+  old script gave. The proof is in the numbers below: 49 renames, 1,100
+  version links, 161 unlinked files and 2,321 sheet references come out
+  equal to the numbers that the old scripts printed.
+- The shared module `src/common.rs` parses the arguments. Every check takes
+  `--bin PATH` and `--break`. The flag `--break` changes one expectation on
+  purpose, so that the check can show that it fails.
+- Twenty Python scripts are deleted. `git ls-files '*.py'` now lists only
+  `tests/fixtures/edge_graph_code/**`, the test inputs of the Python code
+  reader.
+- The comments of `src/lib.rs`, `src/knowledge_graph.rs` and the five
+  example programs name the new checks. No code changed. The release binary
+  is byte for byte the baseline binary (`cmp`), and `xtask compare` reports
+  no difference.
+- The crate has 82 unit tests. They need no server, no LibreOffice and no
+  network, and they run in the CI `tools` job. They test the writers (PNG,
+  ID3, mail, workbook, SQLite cells), the expected-result code (the
+  union-find of `people-check`, the modularity formula, the cell arithmetic
+  of `geotime-check`), and the reading of each written file by its
+  independent reader.
+
+### The checks, with the Python numbers and the Rust numbers
+
+"The plan" means that the generator plants the answer, and the check writes
+the expected result by hand from the plan. The old scripts did the same.
+
+| Script | Rust check | Oracle | Python numbers | Rust numbers |
+|---|---|---|---|---|
+| `check_renames.py` | `renames-check` | the plan | 49 planted renames, all found, no extra | 25 seeds: 49 planted, all found, no extra. The default of 20 seeds gives 41. |
+| `check_versions.py` | `versions-check` | the plan | 150 folders, 1,100 links, exact | 150 folders, 1,100 links, exact |
+| `check_unlinked.py` | `unlinked-check` | the links of `graph.json` | 161 unlinked files, 81 with candidates, the loop closes | 40 folders: 161 files, 81 with candidates, the loop closes |
+| `check_cjk.py` | `cjk-check` | the plan | zh 37/40, ja 40/40, ko 40/40, th 40/40 linked | the same four numbers, 0 links across topics (48, 70, 116 and 120 `similar_to` links) |
+| `check_columns.py` (pandas) | `columns-check` | `csv` crate and a type inference | 40 folders, all agree | 40 seeds, all agree: 767 column nodes in 837 tables |
+| `check_uses_column.py` (sqlglot) | `uses-column-check` | `sqlparser` | 60 seeds, 1,106 links, exact | 60 seeds, 1,106 links, exact |
+| `check_derived.py` (ast, sqlglot) | `derived-check` | `sqlparser`, the Ruff parser | 153 pairs, exact | 80 folders: 153 pairs, exact. The script default of 60 folders gives 111. |
+| `check_exports.py` (pandas, sqlite3) | `exports-check` | `rusqlite`, `csv` | 60 folders, 119 links, exact | 60 folders, 119 links, exact |
+| `check_git.py` | `git-check` | the plan, with real `git` repositories | 40 repositories, 165 co-change pairs | 40 repositories, 165 co-change pairs, 6,835 author counts, all equal |
+| `check_eml.py` (email, mailbox) | `eml-check` | `mail-parser` reads each written message | 200 messages, the columns agree | 200 messages, the columns agree. `mail-parser` reads all 200 as written. |
+| `check_msg.py` (extract_msg) | `msg-check` | `cfb` (recipient table) and `msg_parser` | 5 real files and 3 written files agree | The 3 committed files agree. Of the 8 real files in the `msg_parser` crate, 5 agree and 3 differ (finding 2). |
+| `check_people.py` (email, icalendar) | `people-check` | union-find over `mail-parser` and `ical` | 100 seeds, all agree | 100 seeds, all agree: 710 people, 1,844 `involves`, 212 `authored_by`, 270 `same_person` |
+| `check_formula_refs.py` (openpyxl) | `formula-refs-check` | `calamine`, `formualizer-parse` and the plan | 120 workbooks, 2,321 sheet references | 120 workbooks, 2,081 formula cells, 2,321 sheet references. The plan, the tokenizer and sniff-rs agree. |
+| `check_queries.py` (networkx, FTS5) | `queries-check` | `rusqlite` FTS5 `bm25()`, `petgraph`, `jsonschema`, the modularity formula by hand | 400 random queries, every score equal to 1e-9; every other command equal | 10 graphs: 400 search queries, 80 `neighbors`, 60 `subgraph` and 10 `communities` runs, all equal |
+| `check_export_formats.py` (networkx, rdflib, sqlite3) | `export-formats-check` | `rusqlite`, `roxmltree`, `oxjsonld`, `merman-core` | a 30-database SQLite fuzz (the script default is 40) and 11 graph folders agree | 40 databases (55,404 rows, the largest 110 MiB) pass `integrity_check` and read back exactly. 11 graph folders agree in the four formats. |
+| `check_geotime.py` (Pillow, pikepdf, openpyxl) | `geotime-check` | `kamadak-exif`, `roxmltree`, `mail-parser`, exact decimals | 148 files, all places and days equal | 148 files (220 places, 156 days, 61 shared facts), all equal |
+| `check_images.py` (Pillow, pypng, imagehash) | `images-check` | `png`, `zune-jpeg`, `image_hasher` | 150 of 150 PNG planes exact; 150 of 150 JPEG planes within 0.75 | 150 of 150 PNG planes exact (29 modes); 135 of 135 JPEG planes within 0.75 (15 files left out, finding 1); copies: 254 links, 0 wrong |
+| `check_audio.py` (mutagen, ffmpeg) | `audio-check` | `lofty` | 400 files in 5 containers, every fact equal | 400 files, 1,227 facts, all equal (60 files: 177 facts) |
+| `check_doc_text.py` (LibreOffice) | `doc-text-check` | the text export of `soffice` | 150 documents in 4 formats agree | 150 documents in 4 formats agree |
+| `check_live_db.py` | `live-db-check` | the catalogs of real PostgreSQL 17 and MySQL 26.7 servers | 40 live databases agree | 40 live databases (160 tables, 117 joins) agree. The default of 30 seeds gives 60 databases, 238 tables and 164 joins, all equal. |
+
+The Python numbers are the ones that the history docs record
+(`31-connect-everything-roadmap.md`). The file `30-graph-improvements.md`
+names none of the scripts. No Python ran to make these numbers.
+
+### Why the numbers agree, and the two that need a word
+
+The Rust numbers equal the Python numbers in every row where the old script
+drew numbers only. This shows that `pyrandom.rs` reproduces the old draws.
+Where the old script wrote its files with a Python library, the check writes
+the same kind of file with a Rust library, so the bytes differ. The numbers
+still agree where the plan decides them.
+
+- `check_derived.py`. The history says 153 pairs. The script default of 60
+  folders gives 111 pairs in Rust. A run of 80 to 84 folders gives 153. So
+  the old run used more folders than the default. The pairs are not a
+  difference.
+- `check_images.py`. The old script drew the pictures with the PCG64
+  generator of NumPy, which the port does not reproduce. The check draws
+  pictures of the same kind with `image_fixtures::smooth_image`. The PNG
+  and JPEG parts are exact checks and give the same result. The "copies"
+  part gives other counts than the old run, because the pictures differ. The
+  rule that it checks is the same: no link beyond 5 bits, no missing link,
+  and no link between two pictures.
+
+### Findings
+
+1. **`jpeg-encoder` 0.7.1 writes corrupt files with optimised Huffman
+   tables.** 15 of the 150 JPEG files of `images-check` failed the
+   comparison at the first run. All 15 were written with
+   `set_optimized_huffman_tables(true)`. A `debug_assert!` in the encoder
+   (`huffman.rs`, "Got zero size code for value") shows the cause: the
+   encoder asks for a code of a symbol that its table has no code for. A
+   debug build panics. A release build writes a bad code. `zune-jpeg` reads
+   such a file as noise. So the file is no test of sniff-rs, and the check
+   leaves it out. The check decides that a file is corrupt when a full 8x8
+   block mean of the decoded plane is more than 20 levels from the source.
+   It prints how many files it left out and how many of them were written
+   with optimised tables (15 of 15). The 135 other files agree with
+   sniff-rs to 0.75 level, as the Pillow files did.
+2. **Real `.msg` files: three differences in the `To` column.** In three of
+   the eight real files of the `msg_parser` crate (`test_email.msg`,
+   `test_email_1.msg` and `test_email_2.msg`) the recipient table (read with
+   `cfb`) holds a `To` recipient that the profile of sniff-rs does not show.
+   In `test_email.msg` the table has two recipients of type To
+   (`marirs@outlook.com` and `marirs@gmail.com`), and the `To` column shows
+   only the second one. In `test_email_1.msg` the dropped recipient is
+   `application-testing@outlook.com`. In these two files the dropped recipient
+   is the sender of the message, and its display name is its address. A
+   `.eml` file with the same headers keeps both addresses, so the loss
+   happens in the `.msg` path and not in the mail reader. `msg_parser`
+   reads even fewer recipients (one `To` address in each of these files), so
+   it does not help to decide. This phase must not change the output of
+   sniff-rs, so the cause is not found and nothing is changed. It is an open
+   question (see the report).
+3. **`msg_parser` does not read an ANSI body.** For
+   `edge_msg_ansi_exchange.msg` the crate gives an empty body. The check
+   reads the ANSI stream (`__substg1.0_1000001E`, code page 1252) itself
+   with `cfb`.
+4. **An ID3v1 tag fills only what ID3v2 left empty.** This is the rule that
+   `mutagen` applied and that the history records. `lofty` does not merge
+   the two tags, so `audio-check` applies the rule on top of what `lofty`
+   reads. This rule comes from the old oracle. It is not an independent
+   result.
+
+### The oracles can fail
+
+Each check ran once with `--break`. The flag changes one expectation. Each
+run exited with status 1 and named the difference:
+
+| Check | What `--break` changes | First line of the failure |
+|---|---|---|
+| `renames-check` | adds a pair that nobody planted | `seed 1: missing [("no_such_column", "sku_code")]` |
+| `versions-check` | turns one expected link around | `DIFF seed 0: missing [...] extra [...]` |
+| `unlinked-check` | calls a linked file unlinked | `DIFF seed 0: report lacks [] and has extra ["photo.png"]` |
+| `cjk-check` | names the wrong topic for two documents | `zh: 35/40 documents linked ..., 4 links across topics` |
+| `columns-check` | expects one `has_column` link more | `has_column links 75 != 76` |
+| `uses-column-check` | expects a link that is not there | `missing [("q0.sql", "no_such_column")]` |
+| `derived-check` | expects a pair that is not there | `DIFF seed 0: missing [("orders", "orders_nobody_read")]` |
+| `git-check` | adds one commit to a co-change count | `DIFF seed 0:` and the two counts |
+| `exports-check` | expects a decoy to be an export | `DIFF seed 0: missing [("same_columns_other_values.csv", "tickets")]` |
+| `eml-check` | changes one column of the `.eml` reading | `DIFF seed 0: ["Subject: ..."]` |
+| `msg-check` | changes the expected subject | `DIFF edge_msg_basic.msg ["subject ..."]` |
+| `people-check` | expects an author link that is not there | `authored_by: missing [("doc0.docx", "nobody@example.org", "INFERRED")]` |
+| `formula-refs-check` | expects a reference to a sheet that is not there | `DIFF seed 0: missing [(("Data", "no such sheet"), 1)]` |
+| `queries-check` | tightens the score tolerance and moves one distance | `DIFF neighbors ...` |
+| `export-formats-check` | fails the first writer case and the first GEXF | `WRITER DIFF case 0`, `FAILED gexf` |
+| `geotime-check` | expects a wrong cell for one photo | `DIFF photo0.jpg: want ["0.05,0.05"] ...` |
+| `images-check` | changes one PNG plane and one JPEG | `PNG DIFF rgba/16/plain/79x54`, `JPEG DIFF j0.jpg ...` |
+| `audio-check` | expects an artist that is not there | `DIFF t0.mp3: lofty {... "Nobody At All" ...}` |
+| `doc-text-check` | calls one document different | `DIFF d0.odt: ...` |
+| `live-db-check` | expects a join that is not there | `DIFF postgres seed 0 ... joins want-got [("no_such_table", "other")]` |
+
+### Not covered
+
+- No Python output was compared with Rust output. The rule says not to run
+  Python. The comparison uses the numbers that the history docs record.
+- `export-formats-check` does not repeat the NetworkX read of the GEXF file,
+  because no Rust crate reads GEXF. It reads the XML with `roxmltree`. It
+  does not run the real Mermaid parser either: `mmdc` is not installed here,
+  and it needs a browser. `merman-core` is a Rust port of the Mermaid
+  parser. The check also counts the nodes and edges of the text.
+- `queries-check` has no Rust library for the modularity of a partition. It
+  computes the definition by hand. A unit test pins it to a graph whose
+  answer is 5/14.
+- The default run of `msg-check` reads only the three committed files. The
+  real files come from the cargo registry copy of `msg_parser`, and the
+  check takes them as arguments.
+- `live-db-check` ran on this machine only, with Homebrew PostgreSQL 17 and
+  MySQL 26.7 as throwaway servers. CI does not start servers.
+- `doc-text-check` ran with LibreOffice from `/Applications`. CI does not
+  have it.
+- The pictures of `images-check` are not the pictures of the old script.
+
+### Differences from the spec
+
+- `check_msg.py`: the spec suggests `cfb` and an independent MAPI reader
+  crate. The check uses both (`cfb` for the recipient table, `msg_parser`
+  for the rest), because `msg_parser` loses recipients.
+- `check_export_formats.py`: the spec suggests the Mermaid CLI `mmdc`. It is
+  not installed here, so the check uses `merman-core`.
+- `check_formula_refs.py`: a formula tokenizer exists in Rust
+  (`formualizer-parse`), so the check does not need hand-written expected
+  results for the tokenizer part. It also keeps the plan as a second answer.
+- `check_live_db.py`: the check runs `psql` and `mysql` as programs, as
+  `ddl-vectors` does, and not the `postgres` and `mysql` crates.

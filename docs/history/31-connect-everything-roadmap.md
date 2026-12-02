@@ -736,3 +736,37 @@ thousands of sibling links. `from_json` reads the file twice.
 `tools/gen_scale` (a Rust crate; it was a Python script when this phase
 ran) makes the inputs; there is no oracle (the point is time
 and memory), only byte equality with the old output and the unit tests above.
+
+## The oracles of phases 3 to 9 are Rust checks now (phase 0d-3)
+
+The sections above name the oracle scripts `tools/check_*.py`. They were
+Python scripts when those phases ran. They are deleted. Each one is now a
+check of the crate `tools/oracles` (`oracles <name>-check`, see its
+README). Each check uses the seeds and the sizes of its script. The Python
+numbers stay in the sections above. The Rust numbers are below. Every
+difference is explained in `33-no-python.md` (part 0d-3).
+
+| Phase | Old script | Rust check | Python numbers | Rust numbers |
+|---|---|---|---|---|
+| 3 | `check_columns.py` | `columns-check` | 40 folders, all agree | 40 seeds, all agree (767 column nodes, 837 tables) |
+| 3 | `check_uses_column.py` | `uses-column-check` | 60 seeds, 1,106 links | 60 seeds, 1,106 links |
+| 3 | `check_renames.py` | `renames-check` | 49 planted renames | 25 seeds, 49 planted, all found |
+| 4 | `check_people.py` | `people-check` | 100 seeds, all agree | 100 seeds, all agree (710 people, 270 `same_person`) |
+| 5 | `check_eml.py` | `eml-check` | 200 messages | 200 messages, all agree |
+| 5 | `check_msg.py` | `msg-check` | 5 real and 3 written files | 3 committed files agree; 5 of 8 real files agree, 3 differ in `To` |
+| 5 | `check_doc_text.py` | `doc-text-check` | 150 documents, 4 formats | 150 documents, 4 formats, all agree |
+| 5 | `check_formula_refs.py` | `formula-refs-check` | 120 workbooks, 2,321 references | 120 workbooks, 2,321 references |
+| 5 | `check_git.py` | `git-check` | 40 repositories, 165 pairs | 40 repositories, 165 pairs |
+| 5 | `check_live_db.py` | `live-db-check` | 40 live databases | 40 live databases, all agree (60: 238 tables, 164 joins) |
+| 6 | `check_derived.py` | `derived-check` | 153 pairs | 80 folders: 153 pairs |
+| 6 | `check_versions.py` | `versions-check` | 150 folders, 1,100 links | 150 folders, 1,100 links |
+| 6 | `check_exports.py` | `exports-check` | 60 folders, 119 links | 60 folders, 119 links |
+| 7 | `check_cjk.py` | `cjk-check` | zh 37, ja 40, ko 40, th 40 of 40 | the same four numbers |
+| 7 | `check_audio.py` | `audio-check` | 400 files, every fact equal | 400 files, 1,227 facts, all equal |
+| 7 | `check_images.py` | `images-check` | 150 PNG exact, 150 JPEG within 0.75 | 150 PNG exact; 135 JPEG within 0.75 (15 corrupt encoder files left out) |
+| 7 | `check_unlinked.py` | `unlinked-check` | 161 unlinked files, 81 with candidates | the same two numbers (40 folders) |
+| 8 | `check_geotime.py` | `geotime-check` | 148 files | 148 files, all equal |
+| 9 | `check_export_formats.py` | `export-formats-check` | SQLite fuzz and 11 graph folders | 40 databases and 11 graph folders, all agree (Mermaid by `merman-core`) |
+| 9 | `check_queries.py` | `queries-check` | 400 queries, 10 graphs | 400 queries, 10 graphs, all agree |
+
+The file `30-graph-improvements.md` names none of these scripts.

@@ -30,6 +30,22 @@ All notable changes to sniff-rs are documented here. Format follows
   `people_vectors.jsonl` and `ddl_vectors.jsonl` are drawn again. The CI
   `tools` job runs `fmt`, `clippy` and the tests of the crate. The shipped
   binary and its output are unchanged.
+- The twenty `tools/check_*.py` oracles of the graph features are now
+  checks in `tools/oracles` (`renames-check`, `versions-check`,
+  `unlinked-check`, `cjk-check`, `columns-check`, `uses-column-check`,
+  `derived-check`, `git-check`, `exports-check`, `eml-check`,
+  `msg-check`, `people-check`, `formula-refs-check`, `queries-check`,
+  `export-formats-check`, `geotime-check`, `images-check`, `audio-check`,
+  `doc-text-check` and `live-db-check`). Each check draws the inputs of
+  its script, and takes the expected answer from an independent Rust
+  library (`csv`, `sqlparser`, the Ruff parser, `mail-parser`, `ical`,
+  `rusqlite` with FTS5, `petgraph`, `jsonschema`, `calamine`, `lofty`,
+  `png`, `zune-jpeg`, `image_hasher` and others) or from a real program
+  (`git`, LibreOffice, PostgreSQL and MySQL servers). The twenty Python
+  scripts are deleted. At the end the only `.py` files in the repository
+  are the test inputs of the Python code reader. The shipped binary and
+  its output are unchanged. Only comments in `src/` and `examples/` name
+  the new checks.
 
 ### Fixed
 - `brew install` works. The tap repository did not exist, and the formula
