@@ -221,8 +221,8 @@ pub(crate) fn mutate(
             _ => {
                 // Deep nesting: 10,000 openers, then often the closers.
                 let at = rng.below(v.len() + 1);
-                let (open, close) = [("(", ")"), ("[", "]"), ("{", "}"), ("<a>", "</a>")]
-                    [rng.below(4)];
+                let (open, close) =
+                    [("(", ")"), ("[", "]"), ("{", "}"), ("<a>", "</a>")][rng.below(4)];
                 let depth = [100usize, 1000, 10_000][rng.below(3)];
                 let mut nest = open.repeat(depth).into_bytes();
                 if rng.chance(2) {
@@ -268,17 +268,36 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
     run: F,
 ) {
     assert!(!seeds.is_empty(), "{name}: no seed inputs");
+    if let Some(path) = std::env::var_os("SNIFF_FUZZ_REPLAY") {
+        // Run one saved input (a file that a failure names) three times,
+        // and print each time.
+        let input = std::fs::read(&path).expect("cannot read SNIFF_FUZZ_REPLAY");
+        for round in 1..=3 {
+            let start = Instant::now();
+            let result = catch_unwind(AssertUnwindSafe(|| run(&input)));
+            eprintln!(
+                "replay {name}: {} bytes, round {round}: {:.3} s{}",
+                input.len(),
+                start.elapsed().as_secs_f64(),
+                if result.is_err() { ", panic" } else { "" }
+            );
+        }
+        return;
+    }
     let iters = iterations();
     let base = base_seed(name);
     let mut found: Vec<Finding> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let total = seeds.len() + iters;
     let trace = std::env::var_os("SNIFF_FUZZ_TRACE").is_some();
+    let started = Instant::now();
     for i in 0..total {
         let (input, seed, source, mutations) = if i < seeds.len() {
             (seeds[i].clone(), 0, i, vec!["no mutation".to_string()])
         } else {
-            let seed = base.wrapping_add(i as u64).wrapping_mul(0x2545_F491_4F6C_DD1D);
+            let seed = base
+                .wrapping_add(i as u64)
+                .wrapping_mul(0x2545_F491_4F6C_DD1D);
             let mut rng = Rng(seed);
             let source = rng.below(seeds.len());
             let mut log = Vec::new();
@@ -291,15 +310,21 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
                 std::env::temp_dir().join(format!("sniff-fuzz-{name}-last.bin")),
                 &input,
             );
-            eprintln!("fuzz {name}: iteration {i}, input seed {seed}, {} bytes", input.len());
+            eprintln!(
+                "fuzz {name}: iteration {i}, input seed {seed}, {} bytes",
+                input.len()
+            );
         }
         let start = Instant::now();
         let result = catch_unwind(AssertUnwindSafe(|| run(&input)));
         let mut took = start.elapsed();
-        if result.is_ok() && took > TIME_BUDGET {
-            // The tests of a suite run in parallel, so one slow call can be
-            // a busy machine. Time the same input again and keep the lower
-            // time.
+        // The tests of a suite run in parallel, so one slow call can be a
+        // busy machine. Time the same input up to three more times and keep
+        // the lowest time.
+        for _ in 0..3 {
+            if result.is_err() || took <= TIME_BUDGET {
+                break;
+            }
             let again = Instant::now();
             let _ = catch_unwind(AssertUnwindSafe(|| run(&input)));
             took = took.min(again.elapsed());
@@ -333,6 +358,11 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
         });
     }
     if found.is_empty() {
+        eprintln!(
+            "fuzz target {name}: {total} inputs ({} seeds, {iters} mutated), no failure, {:.1} s",
+            seeds.len(),
+            started.elapsed().as_secs_f64()
+        );
         return;
     }
     let mut report = format!(
@@ -540,31 +570,8 @@ fn regex_vector_seeds(limit: usize) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
 }
 
 const REGEX_TOKENS: &[&[u8]] = &[
-    b"(",
-    b")",
-    b"(?:",
-    b"(?i)",
-    b"[",
-    b"]",
-    b"[^",
-    b"{",
-    b"}",
-    b"{2,}",
-    b"{0,100}",
-    b"{1000}",
-    b"*",
-    b"+",
-    b"?",
-    b"*?",
-    b"|",
-    b"\\",
-    b"\\d",
-    b"\\b",
-    b"^",
-    b"$",
-    b".",
-    b"-",
-    b"a",
+    b"(", b")", b"(?:", b"(?i)", b"[", b"]", b"[^", b"{", b"}", b"{2,}", b"{0,100}", b"{1000}",
+    b"*", b"+", b"?", b"*?", b"|", b"\\", b"\\d", b"\\b", b"^", b"$", b".", b"-", b"a",
 ];
 
 #[test]
@@ -777,7 +784,11 @@ fn fuzz_people_facts() {
     .iter()
     .map(|t| s(t))
     .collect();
-    for rel in ["edge_graph_people/team.mbox", "edge_graph_people/contacts.vcf", "edge_graph_people/meeting.ics"] {
+    for rel in [
+        "edge_graph_people/team.mbox",
+        "edge_graph_people/contacts.vcf",
+        "edge_graph_people/meeting.ics",
+    ] {
         let text = lossy(&fixture(rel));
         seeds.extend(text.lines().take(80).map(s));
     }
@@ -833,7 +844,9 @@ fn fuzz_sql_ddl() {
 #[test]
 fn fuzz_git_log_parser() {
     let seeds = vec![
-        s("\u{1}Jane Smith\u{1f}jane@example.com\nsrc/a.rs\nsrc/b.rs\n\n\u{1}Bob\u{1f}bob@example.org\nREADME.md\n"),
+        s(
+            "\u{1}Jane Smith\u{1f}jane@example.com\nsrc/a.rs\nsrc/b.rs\n\n\u{1}Bob\u{1f}bob@example.org\nREADME.md\n",
+        ),
         s("\u{1}Only Name\n\"quoted\\tname\"\nfile with spaces.txt\n\n\u{1}\u{1f}\u{1f}\n"),
         s("\u{1}A\u{1f}a@x.com\n\u{1}B\u{1f}b@x.com\n"),
     ];
@@ -1050,7 +1063,9 @@ fn fuzz_docx_properties() {
         "docx",
         zip_entries("edge_graph_people/minutes.docx"),
         "docProps/core.xml",
-        &[r#"<cp:coreProperties><dc:creator>Jane Smith</dc:creator><cp:lastModifiedBy>Tom</cp:lastModifiedBy></cp:coreProperties>"#],
+        &[
+            r#"<cp:coreProperties><dc:creator>Jane Smith</dc:creator><cp:lastModifiedBy>Tom</cp:lastModifiedBy></cp:coreProperties>"#,
+        ],
     );
 }
 
@@ -1093,7 +1108,9 @@ fn fuzz_pptx_relationships() {
         "pptx",
         pptx_entries(),
         "ppt/slides/_rels/slide1.xml.rels",
-        &[r#"<Relationships><Relationship Target="file:///a%20b.csv" TargetMode="External"/></Relationships>"#],
+        &[
+            r#"<Relationships><Relationship Target="file:///a%20b.csv" TargetMode="External"/></Relationships>"#,
+        ],
     );
 }
 
@@ -1104,7 +1121,9 @@ fn fuzz_odf_content() {
         "odt",
         zip_entries("edge_graph_sources/report.odt"),
         "content.xml",
-        &[r#"<office:document-content><office:body><office:text><text:p>One <text:span>two</text:span><text:tab/><text:line-break/>three<text:s text:c="3"/></text:p><text:h>Head</text:h><text:a xlink:href="https://example.com">link</text:a></office:text></office:body></office:document-content>"#],
+        &[
+            r#"<office:document-content><office:body><office:text><text:p>One <text:span>two</text:span><text:tab/><text:line-break/>three<text:s text:c="3"/></text:p><text:h>Head</text:h><text:a xlink:href="https://example.com">link</text:a></office:text></office:body></office:document-content>"#,
+        ],
     );
 }
 
@@ -1115,7 +1134,9 @@ fn fuzz_odf_meta() {
         "odt",
         zip_entries("edge_graph_sources/report.odt"),
         "meta.xml",
-        &[r#"<office:document-meta><office:meta><meta:initial-creator>Jane</meta:initial-creator><dc:creator>Tom</dc:creator></office:meta></office:document-meta>"#],
+        &[
+            r#"<office:document-meta><office:meta><meta:initial-creator>Jane</meta:initial-creator><dc:creator>Tom</dc:creator></office:meta></office:document-meta>"#,
+        ],
     );
 }
 
@@ -1137,7 +1158,9 @@ fn fuzz_epub_chapter() {
         "epub",
         entries,
         &chapter,
-        &["<html><body><h1>T</h1><p>One &amp; two &#233; &nbsp;<a href=\"x.html\">l</a><br/><script>a<b</script><style>p{}</style></p></body></html>"],
+        &[
+            "<html><body><h1>T</h1><p>One &amp; two &#233; &nbsp;<a href=\"x.html\">l</a><br/><script>a<b</script><style>p{}</style></p></body></html>",
+        ],
     );
 }
 
@@ -1176,7 +1199,9 @@ fn fuzz_rtf() {
     let mut seeds = vec![
         fixture("edge_rtf_word_style.rtf"),
         fixture("edge_graph_sources/report.rtf"),
-        s(r#"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Arial;}}{\info{\author Jane Smith}{\company Acme}}\pard Hello \b world\b0\par {\field{\*\fldinst HYPERLINK "https://example.com"}{\fldrslt link}} 荤? \'e9 {\*\unknown skipped}\par}"#),
+        s(
+            r#"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Arial;}}{\info{\author Jane Smith}{\company Acme}}\pard Hello \b world\b0\par {\field{\*\fldinst HYPERLINK "https://example.com"}{\fldrslt link}} 荤? \'e9 {\*\unknown skipped}\par}"#,
+        ),
         s(r"{\rtf1{\pict\wmetafile8 0102}\uc2⌺b {\bin5 abcde}}"),
     ];
     seeds.retain(|b| b.len() < 100_000);
@@ -1242,9 +1267,15 @@ fn fuzz_image_metadata_tiff() {
 
 #[test]
 fn fuzz_image_hash_png() {
-    fuzz_file("image_hash_png", "png", image_seeds(&["png"]), false, |path| {
-        let _ = crate::graph_image_hash(path, true);
-    });
+    fuzz_file(
+        "image_hash_png",
+        "png",
+        image_seeds(&["png"]),
+        false,
+        |path| {
+            let _ = crate::graph_image_hash(path, true);
+        },
+    );
 }
 
 #[test]
@@ -1390,25 +1421,8 @@ fn fuzz_graph_json_streaming() {
 }
 
 const CONFIG_TOKENS: &[&[u8]] = &[
-    b"[",
-    b"]",
-    b"[[",
-    b"]]",
-    b"{",
-    b"}",
-    b"\"",
-    b"'",
-    b"=",
-    b":",
-    b",",
-    b"\\",
-    b"\n",
-    b"0x",
-    b"1e999",
-    b"-",
-    b"\"\"\"",
-    b"#",
-    b".",
+    b"[", b"]", b"[[", b"]]", b"{", b"}", b"\"", b"'", b"=", b":", b",", b"\\", b"\n", b"0x",
+    b"1e999", b"-", b"\"\"\"", b"#", b".",
 ];
 
 // `load` registers the names of the identifier rules in a registry that
@@ -1427,7 +1441,9 @@ fn fuzz_graph_config_toml() {
     config_fuzz(
         "config_toml",
         "toml",
-        &["[graph]\ninclude = [\"*.csv\"]\nexclude = [\"tmp/*\"]\nfolders = true\nsamples = 5\ngeo_cell = 0.5\nresolution = 1.0\n\n[[identifier]]\nname = \"ticket\"\npattern = \"TK-\\\\d{4}\"\nnormalize = \"upper\"\n\n[[link]]\nsource = \"file:a.csv\"\ntarget = \"file:b.csv\"\nrelation = \"related_to\"\nconfidence = \"EXTRACTED\"\n\n[[reject]]\nrelation = \"similar_to\"\n\n[[alias]]\nfrom = \"email:a@x.com\"\nto = \"email:b@x.com\"\n\n[ignore]\nentities = [\"domain:*\"]\n"],
+        &[
+            "[graph]\ninclude = [\"*.csv\"]\nexclude = [\"tmp/*\"]\nfolders = true\nsamples = 5\ngeo_cell = 0.5\nresolution = 1.0\n\n[[identifier]]\nname = \"ticket\"\npattern = \"TK-\\\\d{4}\"\nnormalize = \"upper\"\n\n[[link]]\nsource = \"file:a.csv\"\ntarget = \"file:b.csv\"\nrelation = \"related_to\"\nconfidence = \"EXTRACTED\"\n\n[[reject]]\nrelation = \"similar_to\"\n\n[[alias]]\nfrom = \"email:a@x.com\"\nto = \"email:b@x.com\"\n\n[ignore]\nentities = [\"domain:*\"]\n",
+        ],
     );
 }
 
@@ -1436,7 +1452,9 @@ fn fuzz_graph_config_json() {
     config_fuzz(
         "config_json",
         "json",
-        &[r#"{"graph":{"include":["*.csv"],"samples":3,"jobs":2},"identifier":[{"name":"ticket","pattern":"TK-\\d{4}","normalize":"lower"}],"link":[{"source":"a","target":"b","relation":"joins","weight":2}],"reject":[{"source":"x"}],"alias":[{"from":"email:a@x.com","to":"email:b@x.com"}],"ignore":{"entities":["x*"]}}"#],
+        &[
+            r#"{"graph":{"include":["*.csv"],"samples":3,"jobs":2},"identifier":[{"name":"ticket","pattern":"TK-\\d{4}","normalize":"lower"}],"link":[{"source":"a","target":"b","relation":"joins","weight":2}],"reject":[{"source":"x"}],"alias":[{"from":"email:a@x.com","to":"email:b@x.com"}],"ignore":{"entities":["x*"]}}"#,
+        ],
     );
 }
 
@@ -1527,7 +1545,10 @@ fn shapes(n: usize) -> Vec<(&'static str, String)> {
         ("brace-pair", rep("{}")),
         ("paren-pair", rep("()")),
         ("unicode-escape", rep("\"\\u{")),
-        ("unicode-escape-in-string", format!("\"{}", "\\u{".repeat(n / 3))),
+        (
+            "unicode-escape-in-string",
+            format!("\"{}", "\\u{".repeat(n / 3)),
+        ),
         ("hex-escape", rep("\\x")),
         ("jinja-block", rep("{% x %}")),
         ("jinja-expr", rep("{{ ref('a') }}")),
@@ -1548,13 +1569,20 @@ fn shapes(n: usize) -> Vec<(&'static str, String)> {
         ("angle-address", rep("<a@b.co>")),
         ("sheet-ref", rep("'a'!")),
         ("sheet-bracket", rep("[1]")),
-        ("copy-block", format!("COPY t FROM stdin;\n{}", "1\t2\n".repeat(n / 4))),
+        (
+            "copy-block",
+            format!("COPY t FROM stdin;\n{}", "1\t2\n".repeat(n / 4)),
+        ),
         ("heredoc", rep("<<EOF\n")),
         ("raw-string", rep("r#\"")),
         ("triple-quote", rep("\"\"\"")),
+        ("dotted-call", format!("{}f(", "a.".repeat(n / 2))),
+        ("path-chain", format!("{}f(", "a::".repeat(n / 3))),
+        ("chained-open", rep("Path(].open(")),
+        ("nested-strings", rep("(\"a\" ")),
+        ("nested-calls", rep("f(\"a.csv\", ")),
     ]
 }
-
 
 /// The smallest of two timings of `run`.
 fn time_min(run: &dyn Fn(&str), text: &str) -> Duration {
@@ -1580,7 +1608,10 @@ fn probe(label: &str, run: &dyn Fn(&str)) -> Vec<String> {
     for ((name, a), (_, b)) in small_shapes.iter().zip(&big_shapes) {
         let t1 = time_min(run, a);
         if t1 > Duration::from_millis(1500) {
-            let line = format!("{label} / {name}: {:.3}s at {small} (too slow to scale)", t1.as_secs_f64());
+            let line = format!(
+                "{label} / {name}: {:.3}s at {small} (too slow to scale)",
+                t1.as_secs_f64()
+            );
             println!("{line}");
             flagged.push(line);
             continue;
@@ -1603,6 +1634,129 @@ fn probe(label: &str, run: &dyn Fn(&str)) -> Vec<String> {
 
 fn finish_probe(flagged: Vec<String>) {
     assert!(flagged.is_empty(), "superlinear:\n{}", flagged.join("\n"));
+}
+
+/// Openers for `pair_probe`: grammar tokens, and calls and bare
+/// parentheses that hold a string.
+const PAIR_OPENERS: &[&str] = &[
+    "(",
+    "[",
+    "{",
+    "<a>",
+    "\"",
+    "'",
+    "`",
+    "/*",
+    "\\u{",
+    "{{",
+    "{%",
+    "$$",
+    "<",
+    "\\",
+    "(\"a\" ",
+    "(\"a.csv\" ",
+    "f(",
+    "f(\"a\", ",
+    "[\"a\", ",
+    "{\"a\": ",
+];
+
+/// Fillers of about 40,000 bytes for `pair_probe`: runs of one token, one
+/// long string literal, and many short ones.
+fn pair_fillers() -> Vec<(&'static str, String)> {
+    let n = 40_000;
+    let rep = |piece: &str| piece.repeat(n / piece.len());
+    vec![
+        ("spaces", rep(" ")),
+        ("letters", rep("a")),
+        ("newlines", rep("\n")),
+        ("digits", rep("0")),
+        ("commas", rep(",")),
+        ("dots", rep(".")),
+        ("words", rep("a b ")),
+        ("long string", format!("\"{}x.csv\"", " ".repeat(n))),
+        ("long backtick string", format!("`{}x.csv`", " ".repeat(n))),
+        ("long raw string", format!("r\"{}x.csv\"", " ".repeat(n))),
+        ("many strings", rep("\"a\" ")),
+    ]
+}
+
+/// Times `run` on a run of openers before a filler, for each opener and
+/// filler: 2,000 openers and 8,000 openers before the same 40,000 bytes.
+/// The input grows by at most 1.6 times, so linear code takes at most
+/// about 1.6 times as long. Code that reads the filler again for each
+/// opener, or each opener again for each opener, takes about four or
+/// sixteen times as long. A pair whose time grows by more than 2.5 times,
+/// and takes longer than 150 ms, is flagged.
+fn pair_probe(label: &str, run: &dyn Fn(&str)) -> Vec<String> {
+    let mut flagged = Vec::new();
+    for open in PAIR_OPENERS {
+        for (fill, filler) in pair_fillers() {
+            let a = format!("x = {}{filler}", open.repeat(2000));
+            let b = format!("x = {}{filler}", open.repeat(8000));
+            let t1 = time_min(run, &a);
+            if t1 > Duration::from_millis(1500) {
+                let line = format!(
+                    "{label} / {open:?} + {fill}: {:.3}s with 2,000 openers (too slow to scale)",
+                    t1.as_secs_f64()
+                );
+                println!("{line}");
+                flagged.push(line);
+                continue;
+            }
+            let t2 = time_min(run, &b);
+            let ratio = t2.as_secs_f64() / t1.as_secs_f64().max(1e-4);
+            if ratio > 2.5 && t2 > Duration::from_millis(150) {
+                let line = format!(
+                    "{label} / {open:?} + {fill}: {:.3}s, {:.3}s with 4 times the openers (x{ratio:.1})",
+                    t1.as_secs_f64(),
+                    t2.as_secs_f64()
+                );
+                println!("{line}");
+                flagged.push(line);
+            }
+        }
+    }
+    println!("pair probe done: {label}");
+    flagged
+}
+
+#[test]
+#[ignore = "a timing probe for a quiet machine; run it by hand"]
+fn scaling_probe_pairs() {
+    use crate::code_facts::{Lang, analyze};
+    let mut flagged: Vec<String> = Vec::new();
+    for (name, lang) in [
+        ("python", Lang::Python),
+        ("js", Lang::Js),
+        ("java", Lang::Java),
+        ("go", Lang::Go),
+        ("rust", Lang::Rust),
+        ("r", Lang::R),
+        ("sql", Lang::Sql),
+    ] {
+        flagged.extend(pair_probe(&format!("analyze {name}"), &|t| {
+            let _ = analyze(lang, t);
+        }));
+    }
+    flagged.extend(pair_probe("sql_refs", &|t| {
+        let _ = crate::code_facts::sql_refs(t);
+    }));
+    flagged.extend(pair_probe("address_list", &|t| {
+        let _ = crate::people_facts::address_list(t);
+    }));
+    flagged.extend(pair_probe("sql_ddl", &|t| {
+        let _ = crate::sql_ddl::parse_str(t);
+    }));
+    flagged.extend(pair_probe("content_scan", &|t| {
+        let mut acc = crate::content_scan::ContentAccumulator::new(true);
+        acc.scan(t, t);
+        let _ = acc.finish("string");
+    }));
+    flagged.extend(pair_probe("json", &|t| {
+        let _ = crate::json_support::from_str(t);
+    }));
+    finish_probe(flagged);
 }
 
 #[test]

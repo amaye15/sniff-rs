@@ -187,6 +187,9 @@ fn pattern_size_bombs_give_a_clean_error() {
         format!("{}a{}", "(".repeat(100), ")".repeat(100)),
         // A pattern over 512 characters.
         "(".repeat(10_000),
+        // Groups 10,000 deep, closed.
+        format!("{}a{}", "(".repeat(10_000), ")".repeat(10_000)),
+        format!("{}a{}", "(?:".repeat(10_000), ")".repeat(10_000)),
         "a".repeat(513),
         format!("{}a{}", "(?:".repeat(200), ")".repeat(200)),
     ] {
