@@ -628,11 +628,13 @@ fn fuzz_regex_lite_text() {
     let mut seeds = texts;
     seeds.push(s("INV-12 AB123456 mail jo@example.com xxxxx aaab"));
     fuzz("regex_lite_text", &seeds, TEXT_TOKENS, true, |b| {
-        // A long text takes the time of every pattern, so keep the sum small.
-        let text = lossy(&b[..b.len().min(60_000)]);
-        for re in &compiled {
-            let _ = re.find_all(&text);
-        }
+        // One pattern for each input, chosen by the input, so that a call is
+        // one search (every pattern is used over a run of many inputs).
+        let pick = b.iter().fold(0usize, |h, x| {
+            h.wrapping_mul(31).wrapping_add(usize::from(*x))
+        });
+        let text = lossy(&b[..b.len().min(200_000)]);
+        let _ = compiled[pick % compiled.len()].find_all(&text);
     });
 }
 

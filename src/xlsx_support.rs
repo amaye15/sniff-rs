@@ -2051,7 +2051,10 @@ impl CfbFile {
                 break;
             }
             let name_len = u16::from_le_bytes([entry[64], entry[65]]) as usize;
-            if name_len < 2 {
+            // The name field has 64 bytes, so a length over 64 is not a
+            // length (the first version sliced the 128-byte entry to
+            // `name_len - 2` and panicked for a length over 130).
+            if !(2..=64).contains(&name_len) {
                 // An unused entry still holds its slot: the sibling and
                 // child links of the others are indices into this list.
                 directory.push(CfbDirEntry {
@@ -2066,8 +2069,10 @@ impl CfbFile {
                 continue;
             }
             // name_len includes the trailing UTF-16 null terminator.
+            // `chunks_exact`: an odd length leaves one byte, which is not a
+            // code unit (`chunks` gave a one-byte chunk and a panic).
             let name_utf16: Vec<u16> = entry[0..name_len - 2]
-                .chunks(2)
+                .chunks_exact(2)
                 .map(|b| u16::from_le_bytes([b[0], b[1]]))
                 .collect();
             let name = String::from_utf16_lossy(&name_utf16);
@@ -4345,6 +4350,33 @@ mod cfb_hostile_tests {
         file.extend(vec![0u8; 512]);
         let err = open_bytes("twice", &file).err().expect("an error").to_string();
         assert!(err.contains("listed twice"), "{err}");
+    }
+
+    /// Directory entries with a name length that is odd (5) and over the
+    /// size of the entry (24,929). The first version sliced the entry to
+    /// `name_len - 2` bytes, and panicked ("range end index 24927 out of
+    /// range for slice of length 128"), and for an odd length `chunks(2)`
+    /// gave a one-byte chunk that it indexed twice.
+    #[test]
+    fn a_directory_name_length_that_is_not_a_length_is_an_unused_entry() {
+        let mut dir = vec![0u8; 512];
+        dir[64..66].copy_from_slice(&5u16.to_le_bytes());
+        dir[128 + 64..128 + 66].copy_from_slice(&24929u16.to_le_bytes());
+        let mut file = header(9, 1, &[0], END, 0);
+        file.extend(sector(&[(0, 0xFFFF_FFFD), (1, END)], 512));
+        file.extend(dir);
+        let cfb = open_bytes("name-length", &file).expect("opens");
+        assert_eq!(cfb.children_of(0), Vec::<usize>::new());
+    }
+
+    /// The input of the fuzz run that found it, byte for byte: a Outlook
+    /// file with one directory entry changed.
+    #[test]
+    fn the_file_that_the_fuzz_run_found_gives_no_panic() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/malformed_msg_directory_name_length.msg");
+        assert!(CfbFile::open(&path).is_ok());
+        let _ = msg_to_rfc822(&path);
     }
 
     /// The same file with the FAT sector listed once opens.
