@@ -508,7 +508,7 @@ address only. Its profile is `To: reader@example.org, "Pat Lee"`,
   are not data files, and both binaries give the same error for them.
 - **`xtask sweep`**: 3,774 runs (exit code 0: 3,132; exit code 1: 642), 0
   problems.
-- **`xtask features`**: FEATURES_LINE
+- **`xtask features`**: 39 features checked, 0 with problems.
 
 ## Not covered
 
