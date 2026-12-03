@@ -62,6 +62,38 @@ All notable changes to sniff-rs are documented here. Format follows
 - The `parquet`, `cjk`, `sas7bdat` and `markdown` features each build alone
   with no dead-code warning. An item that only other features use is now
   compiled only with those features.
+- Hostile-input fuzzing of the graph parsers (phase 0c,
+  `docs/history/34-graph-parser-fuzzing.md`) found these problems. Each
+  fix has a regression test with the input that failed:
+  - An Outlook `.msg` file with a directory entry whose name length is over
+    64 bytes, or odd, made sniff-rs panic. Such an entry is now an unused
+    slot.
+  - A compound file (`.msg`, `.xls`) whose sector chain comes back
+    to a sector was read again for each entry of the FAT, up to 256 GiB from
+    a 2 MiB file. A chain that loops is now an error.
+  - A compound file whose DIFAT chain points to itself, with a count of 4
+    billion, was read 4 billion times. A loop is now an error.
+  - A compound file that lists one FAT sector many times built a FAT of
+    that sector times the count. A FAT sector listed twice is now an error.
+  - A string literal with a long run of `\u{` took time that grew with the
+    square of its length, in every code language that the graph reads.
+  - A long run of adjacent string literals (`"a" "b" "c" ...`) took time
+    that grew with the square of the run.
+  - SQL text with many `{{` and no `}}`, or many `{%` and no `{{`, took time
+    that grew with the square of the text.
+  - A `.sniff-rs.toml` identifier pattern with nested repeats of an empty
+    group (`((?:){100}){100}` and deeper) did not finish compiling.
+  - An identifier pattern such as `a*b|a` made the search of a long text
+    take time that grew with the square of the text. A search now stops
+    after 16 passes of the pattern over the text, and keeps the matches it
+    found.
+- Outlook `.msg`: a person whose display name is an email address, and who
+  has no SMTP address in the file, keeps that address in `To`, `Cc`, `Bcc`
+  and `From`. Before, the header held the address as a quoted name, and the
+  mail reader dropped it. The sender is now the first of the sender and the
+  represented sender that has an address. An empty SMTP address stream no
+  longer hides the next address property. A recipient with no other address
+  takes the address in its display text (0x5FF6).
 
 ## [0.1.0] - 2026-10-11
 
