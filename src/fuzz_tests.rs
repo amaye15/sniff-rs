@@ -13,6 +13,9 @@
 //! Environment variables:
 //! - `SNIFF_FUZZ_ITERS`: inputs per target (default 300).
 //! - `SNIFF_FUZZ_SEED`: base seed (default: a fixed seed per target).
+//! - `SNIFF_FUZZ_MAX_INPUT`: the most bytes of one input (default 256 KiB).
+//! - `SNIFF_FUZZ_REPLAY`: run only the input in this file, three times.
+//! - `SNIFF_FUZZ_BUDGET_MS`: the time budget of one call (default 2000).
 //! - `SNIFF_FUZZ_TRACE`: print each input before it runs, and save it to
 //!   `sniff-fuzz-<target>-last.bin` in the temporary folder. After a hang,
 //!   that file holds the input that caused it.
@@ -50,12 +53,29 @@ impl Rng {
     }
 }
 
-/// The most bytes of one fuzz input.
-const MAX_INPUT: usize = 1 << 20;
+/// The most bytes of one fuzz input: `SNIFF_FUZZ_MAX_INPUT`, else 256 KiB.
+/// The runs of 20,000 inputs used 1 MiB. The default is smaller because
+/// CI runs the default suite in a debug build, with every test in
+/// parallel, and some parsers take about 1 s for a 1 MiB input there.
+fn max_input() -> usize {
+    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        std::env::var("SNIFF_FUZZ_MAX_INPUT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(256 * 1024)
+    })
+}
 
 /// The longest that one call may take. A call that takes longer fails the
 /// test. A call that never ends shows as a timeout of the whole run.
-const TIME_BUDGET: Duration = Duration::from_secs(2);
+fn time_budget() -> Duration {
+    let ms = std::env::var("SNIFF_FUZZ_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2000);
+    Duration::from_millis(ms)
+}
 
 fn iterations() -> usize {
     std::env::var("SNIFF_FUZZ_ITERS")
@@ -101,7 +121,7 @@ const INTERESTING: &[u64] = &[
 
 fn splice(v: &mut Vec<u8>, at: usize, insert: &[u8]) {
     let at = at.min(v.len());
-    let room = MAX_INPUT.saturating_sub(v.len());
+    let room = max_input().saturating_sub(v.len());
     let take = insert.len().min(room);
     v.splice(at..at, insert[..take].iter().copied());
 }
@@ -163,7 +183,7 @@ pub(crate) fn mutate(
                     let mut more = Vec::new();
                     for _ in 0..times {
                         more.extend_from_slice(&span);
-                        if more.len() > MAX_INPUT {
+                        if more.len() > max_input() {
                             break;
                         }
                     }
@@ -208,7 +228,7 @@ pub(crate) fn mutate(
                 let mut run = Vec::new();
                 for _ in 0..times {
                     run.extend_from_slice(t);
-                    if run.len() > MAX_INPUT {
+                    if run.len() > max_input() {
                         break;
                     }
                 }
@@ -292,6 +312,7 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
     let trace = std::env::var_os("SNIFF_FUZZ_TRACE").is_some();
     let started = Instant::now();
     let mut slowest = Duration::ZERO;
+    let budget = time_budget();
     for i in 0..total {
         let (input, seed, source, mutations) = if i < seeds.len() {
             (seeds[i].clone(), 0, i, vec!["no mutation".to_string()])
@@ -323,7 +344,7 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
         // busy machine. Time the same input up to three more times and keep
         // the lowest time.
         for _ in 0..3 {
-            if result.is_err() || took <= TIME_BUDGET {
+            if result.is_err() || took <= budget {
                 break;
             }
             let again = Instant::now();
@@ -333,7 +354,7 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
         slowest = slowest.max(took);
         let (kind, detail) = match result {
             Err(p) => ("panic".to_string(), panic_text(&*p)),
-            Ok(()) if took > TIME_BUDGET => (
+            Ok(()) if took > budget => (
                 "slow".to_string(),
                 format!("one call took {:.1} s", took.as_secs_f64()),
             ),
@@ -532,7 +553,7 @@ fn the_generator_is_deterministic_and_mutations_stay_bounded() {
     for _ in 0..500 {
         let mut log = Vec::new();
         let out = mutate(&mut rng, &seed, TEXT_TOKENS, true, &mut log);
-        assert!(out.len() <= MAX_INPUT + 4096);
+        assert!(out.len() <= max_input() + 4096);
         assert!(!log.is_empty() || out == seed);
     }
 }
