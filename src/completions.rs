@@ -15,6 +15,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("graph", GRAPH_HELP_TEXT),
     ("graph merge", GRAPH_MERGE_HELP_TEXT),
     ("completions", COMPLETIONS_HELP_TEXT),
+    ("mcp", MCP_HELP_TEXT),
 ];
 
 pub(super) const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];

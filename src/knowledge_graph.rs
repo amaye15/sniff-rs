@@ -6119,6 +6119,7 @@ impl Conf {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct KgNode {
     pub(crate) id: String,
     pub(crate) label: String,
@@ -6161,6 +6162,7 @@ impl Provenance {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct KgEdge {
     pub(crate) source: usize,
     pub(crate) target: usize,
@@ -6181,11 +6183,13 @@ pub(crate) struct KgEdge {
     pub(crate) label: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Community {
     pub(crate) label: String,
     pub(crate) members: Vec<usize>,
 }
 
+#[derive(Clone)]
 pub(crate) struct KnowledgeGraph {
     pub(crate) input: String,
     pub(crate) nodes: Vec<KgNode>,
@@ -6200,6 +6204,7 @@ pub(crate) struct KnowledgeGraph {
 
 /// One file that shares nothing detectable with any other, and what
 /// there is to go on in linking it by hand or by an agent.
+#[derive(Clone)]
 pub(crate) struct Unlinked {
     /// The file's node.
     pub(crate) node: usize,

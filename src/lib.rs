@@ -480,6 +480,8 @@ USAGE:
     sniff-rs communities <INPUT>                    what the communities are, and how well they split
                                                     (these four: see `sniff-rs <command> --help`)
     sniff-rs completions <SHELL>                    a completion script for bash, zsh, fish or powershell
+    sniff-rs mcp [INPUT]                            an MCP server: the graph queries as tools for an
+                                                    AI assistant (see `sniff-rs mcp --help`)
 
     If INPUT_PATH is a directory, every file under it (recursively) that
     sniff-rs can identify on its own is profiled, one output per input
@@ -20526,6 +20528,8 @@ pub fn run() -> Result<()> {
         run_graph(&raw[1..])
     } else if raw.first().map(String::as_str) == Some("completions") {
         run_completions(&raw[1..])
+    } else if raw.first().map(String::as_str) == Some("mcp") {
+        mcp_server::run_mcp(&raw[1..])
     } else {
         run_main(&raw)
     };
@@ -20545,6 +20549,55 @@ pub fn run() -> Result<()> {
         Err(e) => Err(e),
     }
 }
+
+// --- `sniff-rs mcp`: a read-only MCP server for AI assistants ---
+//
+// The knowledge-graph queries as Model Context Protocol tools, on stdin
+// and stdout. Hand-rolled on `json_support`, with no new dependency; see
+// the module's own comment and docs/history/35-mcp-server.md.
+mod mcp_server;
+
+const MCP_HELP_TEXT: &str = r#"sniff-rs mcp - answer an AI assistant's questions about a knowledge graph (MCP)
+
+USAGE:
+    sniff-rs mcp [INPUT] [OPTIONS]
+
+    Runs a Model Context Protocol (MCP) server on standard input and
+    output, for an AI assistant (Claude Code, Cursor, Codex, Gemini CLI,
+    ...) to start. It reads one JSON-RPC message per line and writes one
+    answer per line. Notes go to standard error. It stops at the end of
+    its input.
+
+    The tools search, explain, neighbors, path, subgraph, communities,
+    rank and report answer what the commands of the same names answer.
+    Over a directory, profile_file profiles one file in it, and rebuild
+    graphs it again. No tool changes a file.
+
+    <INPUT> is a directory, which is graphed in memory on a background
+    thread, or a graph.json from `sniff-rs graph` (or the folder that holds
+    it), which is read again when it changes. The default is the current
+    directory. A single data file or a dictionary is refused.
+
+    It speaks MCP 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 and
+    2026-07-28. To register it with Claude Code:
+        claude mcp add sniff-rs -- sniff-rs mcp
+    A file or directory literally named "mcp" needs a "./" prefix to be
+    profiled instead of starting this server.
+
+ARGS:
+    [INPUT]                 Directory or graph.json to serve (default: .)
+
+OPTIONS:
+        --samples <N>           Sample values per column when graphing a
+                                directory, and for profile_file (default: 3)
+        --relation <LIST>       Only these relations (comma-separated), unless
+                                a call names its own filter
+        --confidence <LEVEL>    Minimum confidence: extracted, inferred or
+                                any, unless a call names its own filter
+        --min-score <X>         Only links scoring at least X, unless a call
+                                names its own filter
+    -h, --help                  Print this help
+"#;
 
 /// Shell completions for bash, zsh, fish and PowerShell.
 ///
@@ -21023,6 +21076,129 @@ fn run_archive(
     run_directory_combined(&combined, output_format, &dir)
 }
 
+/// One file read the way a single-file run reads it: its tables, and what
+/// rendering them needs. `sniff-rs mcp` (its `profile_file` tool) reads a
+/// file through this too, so both give the same dictionary.
+struct SingleFileRead {
+    file_name: String,
+    format: InputFormat,
+    tables: BTreeMap<String, Vec<ColumnProfile>>,
+    read_path: PathBuf,
+    logical_path: PathBuf,
+    resolved_skip_rows: usize,
+    /// The scratch copies (of stdin, a decompressed file, a transcoded
+    /// file) that `read_path` may point into. They must live as long as
+    /// anything reads it: inline SQL reads it a second time.
+    _scratch: [Option<TempFile>; 3],
+}
+
+/// What `read_single_file` found.
+enum SingleFile {
+    Read(SingleFileRead),
+    /// An archive of several files, which is profiled as one dataset.
+    Archive {
+        container: Container,
+        archive_path: PathBuf,
+        name: PathBuf,
+        _scratch: [Option<TempFile>; 2],
+    },
+}
+
+/// Reads one input file (or stdin) up to its tables: wrappers, format
+/// detection, the reader. `has_load_target` says whether `--load-into` is
+/// set, which some formats refuse.
+fn read_single_file(args: &Args, has_load_target: bool) -> Result<SingleFile> {
+    let (stdin_input_path, stdin_tmp) = resolve_stdin_input(&args.input_path)?;
+
+    // data.csv.gz reads exactly like data.csv from here on: read_path points
+    // at the real (decompressed) bytes every reader below opens, logical_path
+    // is the compression-stripped name used for format detection and default
+    // output naming, and decompressed_tmp just needs to outlive the reads.
+    let (read_path, mut logical_path, decompressed_tmp) =
+        match unwrap_containers_inner(&stdin_input_path)? {
+            Unwrapping::Done(input) => input,
+            Unwrapping::Skip(reason) => bail!("{reason}"),
+            // An archive of several files is a dataset: extract it and
+            // profile it the way `--combine` profiles a directory.
+            Unwrapping::MultiFile {
+                container,
+                archive_path,
+                name,
+                _guard,
+                ..
+            } => {
+                return Ok(SingleFile::Archive {
+                    container,
+                    archive_path,
+                    name,
+                    _scratch: [stdin_tmp, _guard],
+                });
+            }
+        };
+    if args.input_path == Path::new("-") {
+        // `logical_path` would otherwise be `resolve_stdin_input`'s own
+        // randomly-named scratch file (e.g. `sniff-rs-1234-...-0.tmp`) -
+        // harmless for the one thing it's actually used for downstream
+        // of here (extension-based format detection, which already
+        // falls through to content-sniffing/`--format` for an
+        // unrecognized `.tmp` extension exactly as it would for no
+        // extension at all), but it *is* also `dispatch_reader`'s own
+        // source for `file_stem` - the default single-table name that
+        // ends up as a real, user-visible key in this run's own JSON/
+        // Markdown/SQL output. Overriding it here keeps that internal
+        // implementation detail from ever leaking into what's actually
+        // produced - "stdin" reads as a real, meaningful table name the
+        // random scratch filename never would.
+        logical_path = PathBuf::from("stdin");
+    }
+
+    let (format, mut read_path, mut text_tmp) =
+        detect_and_normalize(&read_path, &logical_path, &args.format, args.encoding)?;
+    if args.encoding.is_some() && !is_text_format(&format) {
+        bail!(
+            "--encoding only applies to text formats, but {:?} was read as {}",
+            args.input_path,
+            format.as_str()
+        );
+    }
+    let file_name = args
+        .input_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+
+    if has_load_target && !inline_supported_format(&format) {
+        bail!(
+            "--load-into isn't available yet for {} - only csv/tsv/fixed-width/common-log/combined-log/syslog/syslog5424/dbase/stata/sas7bdat/spss/orc/npy/sqlite/npz/ini/xlsx/json/yaml/toml/msgpack/cbor/avro/xml/bson/plist/json5/har/geojson/vcard/icalendar/mbox/parquet/arrow/delta/iceberg/pdf/ipynb are supported so far",
+            format.as_str()
+        );
+    }
+
+    let (tables, resolved_skip_rows) =
+        dispatch_reader_with_fallback(&mut read_path, &mut text_tmp, &logical_path, format, args)?;
+    // A reader yielding zero tables (an Excel-family workbook with no
+    // non-empty sheets - the only shape that reaches here, since every
+    // other empty input is still a hard error inside its own reader, the
+    // same convention XML's own empty-root error already sets) stays a
+    // clean error in single-file mode, byte-identical to the message the
+    // readers themselves used to raise before it moved up here - so only
+    // directory mode (which skips such a file with a note instead) ever
+    // sees the `Ok(vec![])` shape.
+    if tables.is_empty() {
+        bail!("no non-empty sheets found in {read_path:?}");
+    }
+    Ok(SingleFile::Read(SingleFileRead {
+        file_name,
+        format,
+        tables,
+        read_path,
+        logical_path,
+        resolved_skip_rows,
+        _scratch: [stdin_tmp, decompressed_tmp, text_tmp],
+    }))
+}
+
 fn run_single_file(args: &Args, output_format: &OutputFormat) -> Result<()> {
     if args.output_dir.is_some() {
         bail!("--output-dir only applies when the input path is a directory");
@@ -21064,80 +21240,29 @@ fn run_single_file(args: &Args, output_format: &OutputFormat) -> Result<()> {
             "reading INPUT_PATH from stdin (-) requires an explicit OUTPUT_PATH (pass \"-\" again to write to stdout instead) - there's no real filename to derive a default output name from"
         );
     }
-    let (stdin_input_path, _stdin_tmp) = resolve_stdin_input(&args.input_path)?;
-
-    // data.csv.gz reads exactly like data.csv from here on: read_path points
-    // at the real (decompressed) bytes every reader below opens, logical_path
-    // is the compression-stripped name used for format detection and default
-    // output naming, and _decompressed_tmp just needs to outlive the reads.
-    let (read_path, mut logical_path, _decompressed_tmp) =
-        match unwrap_containers_inner(&stdin_input_path)? {
-            Unwrapping::Done(input) => input,
-            Unwrapping::Skip(reason) => bail!("{reason}"),
-            // An archive of several files is a dataset: extract it and
-            // profile it the way `--combine` profiles a directory.
-            Unwrapping::MultiFile {
-                container,
-                archive_path,
-                name,
-                ..
-            } => {
-                return run_archive(args, output_format, container, &archive_path, &name);
-            }
-        };
-    if args.input_path == Path::new("-") {
-        // `logical_path` would otherwise be `resolve_stdin_input`'s own
-        // randomly-named scratch file (e.g. `sniff-rs-1234-...-0.tmp`) -
-        // harmless for the one thing it's actually used for downstream
-        // of here (extension-based format detection, which already
-        // falls through to content-sniffing/`--format` for an
-        // unrecognized `.tmp` extension exactly as it would for no
-        // extension at all), but it *is* also `dispatch_reader`'s own
-        // source for `file_stem` - the default single-table name that
-        // ends up as a real, user-visible key in this run's own JSON/
-        // Markdown/SQL output. Overriding it here keeps that internal
-        // implementation detail from ever leaking into what's actually
-        // produced - "stdin" reads as a real, meaningful table name the
-        // random scratch filename never would.
-        logical_path = PathBuf::from("stdin");
-    }
-
-    let (format, mut read_path, mut text_tmp) =
-        detect_and_normalize(&read_path, &logical_path, &args.format, args.encoding)?;
-    if args.encoding.is_some() && !is_text_format(&format) {
-        bail!(
-            "--encoding only applies to text formats, but {:?} was read as {}",
-            args.input_path,
-            format.as_str()
-        );
-    }
-    let file_name = args
-        .input_path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-
-    if load_target.is_some() && !inline_supported_format(&format) {
-        bail!(
-            "--load-into isn't available yet for {} - only csv/tsv/fixed-width/common-log/combined-log/syslog/syslog5424/dbase/stata/sas7bdat/spss/orc/npy/sqlite/npz/ini/xlsx/json/yaml/toml/msgpack/cbor/avro/xml/bson/plist/json5/har/geojson/vcard/icalendar/mbox/parquet/arrow/delta/iceberg/pdf/ipynb are supported so far",
-            format.as_str()
-        );
-    }
-
-    let (tables, resolved_skip_rows) =
-        dispatch_reader_with_fallback(&mut read_path, &mut text_tmp, &logical_path, format, args)?;
-    // A reader yielding zero tables (an Excel-family workbook with no
-    // non-empty sheets - the only shape that reaches here, since every
-    // other empty input is still a hard error inside its own reader, the
-    // same convention XML's own empty-root error already sets) stays a
-    // clean error in single-file mode, byte-identical to the message the
-    // readers themselves used to raise before it moved up here - so only
-    // directory mode (which skips such a file with a note instead) ever
-    // sees the `Ok(vec![])` shape.
-    if tables.is_empty() {
-        bail!("no non-empty sheets found in {read_path:?}");
-    }
+    let read = match read_single_file(args, load_target.is_some())? {
+        SingleFile::Read(read) => read,
+        // An archive of several files is a dataset: extract it and
+        // profile it the way `--combine` profiles a directory.
+        SingleFile::Archive {
+            container,
+            archive_path,
+            name,
+            _scratch,
+        } => {
+            return run_archive(args, output_format, container, &archive_path, &name);
+        }
+    };
+    let SingleFileRead {
+        file_name,
+        format,
+        tables,
+        read_path,
+        logical_path,
+        resolved_skip_rows,
+        ..
+    } = &read;
+    let (format, resolved_skip_rows) = (*format, *resolved_skip_rows);
     let table_count = tables.len();
     let col_count: usize = tables.values().map(Vec::len).sum();
 
@@ -25190,29 +25315,8 @@ fn parse_graph_args(raw: &[String], help_text: &str) -> Result<GraphArgs> {
                     }
                     samples = Some(parsed);
                 }
-                "relation" => {
-                    let list = knowledge_graph::GraphFilter::parse_relations(&value(&mut i)?)?;
-                    filter.relations.get_or_insert_with(Vec::new).extend(list);
-                }
-                "confidence" => {
-                    let v = value(&mut i)?;
-                    filter.min_confidence = match v.to_ascii_lowercase().as_str() {
-                        "extracted" => Some(knowledge_graph::Conf::Extracted),
-                        "inferred" => Some(knowledge_graph::Conf::Inferred),
-                        "any" | "ambiguous" => None,
-                        other => {
-                            bail!("--confidence must be extracted, inferred or any, got {other:?}")
-                        }
-                    };
-                }
-                "min-score" => {
-                    let v = value(&mut i)?;
-                    filter.min_score = Some(
-                        v.parse()
-                            .ok()
-                            .filter(|x: &f64| x.is_finite())
-                            .ok_or_else(|| anyhow!("--min-score must be a number, got {v:?}"))?,
-                    );
+                "relation" | "confidence" | "min-score" => {
+                    apply_filter_flag(&mut filter, &name, &value(&mut i)?)?;
                 }
                 "depth" => {
                     let v = value(&mut i)?;
@@ -25305,6 +25409,39 @@ fn parse_graph_args(raw: &[String], help_text: &str) -> Result<GraphArgs> {
         members,
         export,
     })
+}
+
+/// Adds one filter flag (`--relation`, `--confidence` or `--min-score`,
+/// named without its dashes) with its value to `filter`. The graph queries
+/// and `sniff-rs mcp` share it, so both accept the same values and give
+/// the same errors.
+fn apply_filter_flag(filter: &mut knowledge_graph::GraphFilter, name: &str, v: &str) -> Result<()> {
+    match name {
+        "relation" => {
+            let list = knowledge_graph::GraphFilter::parse_relations(v)?;
+            filter.relations.get_or_insert_with(Vec::new).extend(list);
+        }
+        "confidence" => {
+            filter.min_confidence = match v.to_ascii_lowercase().as_str() {
+                "extracted" => Some(knowledge_graph::Conf::Extracted),
+                "inferred" => Some(knowledge_graph::Conf::Inferred),
+                "any" | "ambiguous" => None,
+                other => {
+                    bail!("--confidence must be extracted, inferred or any, got {other:?}")
+                }
+            };
+        }
+        "min-score" => {
+            filter.min_score = Some(
+                v.parse()
+                    .ok()
+                    .filter(|x: &f64| x.is_finite())
+                    .ok_or_else(|| anyhow!("--min-score must be a number, got {v:?}"))?,
+            );
+        }
+        other => bail!("unrecognized flag --{other}"),
+    }
+    Ok(())
 }
 
 /// Whether `--output-format` appears in the arguments (`subgraph` defaults
@@ -25900,6 +26037,35 @@ fn render_path_json(
     Ok(json_support::to_pretty_string(&JsonValue::Object(doc)))
 }
 
+/// The two nodes and the `k` best routes between them that `path` reports
+/// over a knowledge graph, or the error it gives (an unknown node, the
+/// same node twice, no route). `sniff-rs mcp` shares it.
+fn knowledge_graph_routes(
+    kg: &knowledge_graph::KnowledgeGraph,
+    from: &str,
+    to: &str,
+    k: usize,
+) -> Result<(usize, usize, Vec<Vec<usize>>)> {
+    let (a, b) = (
+        knowledge_graph::resolve_node(kg, from)?,
+        knowledge_graph::resolve_node(kg, to)?,
+    );
+    if a == b {
+        bail!("{from:?} and {to:?} are the same node - a path needs two different ones");
+    }
+    let routes = knowledge_graph::ranked_paths(kg, a, b, k);
+    if routes.is_empty() {
+        bail!(
+            "no path between {:?} and {:?} ({} nodes, {} links) - they sit in parts of the graph nothing connects",
+            kg.nodes[a].id,
+            kg.nodes[b].id,
+            kg.nodes.len(),
+            kg.edges.len()
+        );
+    }
+    Ok((a, b, routes))
+}
+
 fn run_path(raw: &[String]) -> Result<()> {
     let mut args = parse_graph_args(raw, PATH_HELP_TEXT)?;
     let (positionals, output) = split_graph_rest(
@@ -25911,23 +26077,7 @@ fn run_path(raw: &[String]) -> Result<()> {
     let (from, to) = (positionals[0].clone(), positionals[1].clone());
     if let Some(mut kg) = load_knowledge_graph_input(&args.input, args.samples)? {
         args.filter.apply(&mut kg);
-        let (a, b) = (
-            knowledge_graph::resolve_node(&kg, &from)?,
-            knowledge_graph::resolve_node(&kg, &to)?,
-        );
-        if a == b {
-            bail!("{from:?} and {to:?} are the same node - a path needs two different ones");
-        }
-        let routes = knowledge_graph::ranked_paths(&kg, a, b, args.paths);
-        if routes.is_empty() {
-            bail!(
-                "no path between {:?} and {:?} ({} nodes, {} links) - they sit in parts of the graph nothing connects",
-                kg.nodes[a].id,
-                kg.nodes[b].id,
-                kg.nodes.len(),
-                kg.edges.len()
-            );
-        }
+        let (a, b, routes) = knowledge_graph_routes(&kg, &from, &to, args.paths)?;
         let rendered = knowledge_graph::render_paths(&kg, a, b, &routes, &args.format)?;
         return emit_graph_output(
             &rendered,
@@ -26524,6 +26674,32 @@ fn run_neighbors(raw: &[String]) -> Result<()> {
     )
 }
 
+/// The seed nodes of `subgraph`: each named node, and every member of each
+/// named community. `community` names the argument in the error for a
+/// community that does not exist (`--community` on the command line).
+/// `sniff-rs mcp` shares it.
+fn subgraph_seeds(
+    kg: &knowledge_graph::KnowledgeGraph,
+    nodes: &[String],
+    communities: &[usize],
+    community: &str,
+) -> Result<Vec<usize>> {
+    let mut seeds: Vec<usize> = Vec::new();
+    for spec in nodes {
+        seeds.push(knowledge_graph::resolve_node(kg, spec)?);
+    }
+    for &c in communities {
+        match kg.communities.get(c) {
+            Some(com) => seeds.extend(com.members.iter().copied()),
+            None => bail!(
+                "{community} {c} does not exist ({} communities, numbered from 0)",
+                kg.communities.len()
+            ),
+        }
+    }
+    Ok(seeds)
+}
+
 fn run_subgraph(raw: &[String]) -> Result<()> {
     let mut args = parse_graph_args(raw, SUBGRAPH_HELP_TEXT)?;
     let (_, output) = split_graph_rest(&args.rest, 0, "<INPUT> [OUTPUT_PATH]")?;
@@ -26532,19 +26708,7 @@ fn run_subgraph(raw: &[String]) -> Result<()> {
         bail!("subgraph needs at least one --node or --community to start from");
     }
     let kg = load_graph_for_query(&args, "subgraph")?;
-    let mut seeds: Vec<usize> = Vec::new();
-    for spec in &args.nodes {
-        seeds.push(knowledge_graph::resolve_node(&kg, spec)?);
-    }
-    for &c in &args.communities {
-        match kg.communities.get(c) {
-            Some(com) => seeds.extend(com.members.iter().copied()),
-            None => bail!(
-                "--community {c} does not exist ({} communities, numbered from 0)",
-                kg.communities.len()
-            ),
-        }
-    }
+    let seeds = subgraph_seeds(&kg, &args.nodes, &args.communities, "--community")?;
     let sub = knowledge_graph::subgraph(&kg, &seeds, args.depth);
     let status = format!("{} nodes, {} links", sub.nodes.len(), sub.edges.len());
     if let Some(kind) = args.export.clone() {
