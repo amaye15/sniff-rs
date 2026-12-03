@@ -489,9 +489,25 @@ address only. Its profile is `To: reader@example.org, "Pat Lee"`,
     references)`. `--break`: `1 workbook(s) differ`.
   - The `tools/oracles` crate: `fmt`, `clippy` with no warning, and 84
     tests pass.
-- **Builds and tests.** TESTS_LINE
-- **`xtask compare`** against the baseline: COMPARE_LINE
-- **`xtask sweep`**: SWEEP_LINE
+- **Builds and tests.** `cargo +nightly test --release`: 929 library tests
+  (16 ignored) and 900 integration tests pass. `cargo test --release
+  --no-default-features` (stable): 607 library tests (13 ignored) and 337
+  integration tests pass, with no warning. `cargo +nightly fmt --check`
+  and the CI lint pass.
+- **`xtask compare`** against the baseline: 3,715 runs, 9 differ, all on
+  the two new `.msg` fixtures, all intended:
+  - `edge_msg_name_is_address.msg` (md, json, json-schema, sql inline):
+    `To` is `reader@example.org, "Pat Lee"` and `Cc` is
+    `copy@example.org`, where the baseline had the addresses as quoted
+    names. The schema of `Cc` gains `"format": "email"`.
+  - `malformed_msg_directory_name_length.msg` (all five modes): exit code
+    101 (a panic) becomes 1, with the clean error "not an Outlook .msg
+    message (it has no property stream)".
+
+  No other fixture and no graph folder changes. The JPEG and PNG fixtures
+  are not data files, and both binaries give the same error for them.
+- **`xtask sweep`**: 3,774 runs (exit code 0: 3,132; exit code 1: 642), 0
+  problems.
 - **`xtask features`**: FEATURES_LINE
 
 ## Not covered
