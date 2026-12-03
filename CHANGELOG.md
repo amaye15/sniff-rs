@@ -106,6 +106,9 @@ All notable changes to sniff-rs are documented here. Format follows
   - A large identifier pattern made each search allocate buffers of the
     size of the pattern, once for each match. A search of a text now
     allocates them once.
+  - An EPUB whose spine names one chapter many times read and kept that
+    chapter each time. Each chapter is now read once (a valid spine names
+    an item once), and the spine finds its items through a map.
 - Outlook `.msg`: a person whose display name is an email address, and who
   has no SMTP address in the file, keeps that address in `To`, `Cc`, `Bcc`
   and `From`. Before, the header held the address as a quoted name, and the
