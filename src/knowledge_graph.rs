@@ -2614,6 +2614,11 @@ mod image_hash {
         buf: Vec<u8>,
         bpp: usize,
         plane: &'a mut P,
+        /// Set when data arrives after the last row. The write then fails,
+        /// which ends the inflation: a stream can go on long after the
+        /// picture (up to about 1,000 bytes for each byte of the file), and
+        /// all of it was inflated and thrown away.
+        past_end: bool,
     }
 
     impl<P: Plane> Rows<'_, P> {
@@ -2748,6 +2753,10 @@ mod image_hash {
                     self.row_done();
                 }
             }
+            if !rest.is_empty() {
+                self.past_end = true;
+                return Err(std::io::Error::other("data after the last row"));
+            }
             Ok(data.len())
         }
 
@@ -2849,6 +2858,7 @@ mod image_hash {
             buf: Vec::new(),
             bpp: (Rows::<P>::channels(color) * depth).div_ceil(8).max(1),
             plane: &mut plane,
+            past_end: false,
         };
         rows.start_pass();
         let mut idat = Idat {
@@ -2865,10 +2875,14 @@ mod image_hash {
         {
             return None;
         }
-        {
+        let inflated = {
             let mut sink = GzipStreamSink::new(&mut rows);
-            inflate_to(&mut idat, &mut sink).ok()?;
-            sink.finish().ok()?;
+            inflate_to(&mut idat, &mut sink).and_then(|()| sink.finish().map(|_| ()))
+        };
+        // The one error that is not a fault: the rows refused data after
+        // the last row, and the picture is complete.
+        if inflated.is_err() && !rows.past_end {
+            return None;
         }
         let complete = rows.finished();
         complete.then_some(plane)
@@ -2917,24 +2931,45 @@ mod image_hash {
         acc: u32,
         n: u32,
         marker: Option<u8>,
+        /// How many of the `n` bits in `acc` came from the file. The rest
+        /// are the zeros read after a marker or the end of the file.
+        real: u32,
+        /// Bytes of the scan read from the file.
+        read: usize,
     }
 
+    /// Blocks that a file may decode from zero bits after its data runs
+    /// out, on top of 8 for each byte of scan data that it has.
+    const PADDED_BLOCKS: usize = 4096;
+
     impl<R: Read> Bits<'_, R> {
+        fn new(r: &mut R) -> Bits<'_, R> {
+            Bits {
+                r,
+                acc: 0,
+                n: 0,
+                marker: None,
+                real: 0,
+                read: 0,
+            }
+        }
+
         fn byte(&mut self) -> Option<u8> {
             let mut b = [0u8; 1];
             self.r.read_exact(&mut b).ok()?;
+            self.read += 1;
             Some(b[0])
         }
 
         fn fill(&mut self) {
             while self.n <= 24 {
-                let b = if self.marker.is_some() {
-                    0
+                let (b, real) = if self.marker.is_some() {
+                    (0, false)
                 } else {
                     match self.byte() {
                         None => {
                             self.marker = Some(0xD9);
-                            0
+                            (0, false)
                         }
                         Some(0xFF) => {
                             let mut next = self.byte();
@@ -2942,23 +2977,33 @@ mod image_hash {
                                 next = self.byte();
                             }
                             match next {
-                                Some(0) => 0xFF,
+                                Some(0) => (0xFF, true),
                                 Some(m) => {
                                     self.marker = Some(m);
-                                    0
+                                    (0, false)
                                 }
                                 None => {
                                     self.marker = Some(0xD9);
-                                    0
+                                    (0, false)
                                 }
                             }
                         }
-                        Some(b) => b,
+                        Some(b) => (b, true),
                     }
                 };
                 self.acc |= u32::from(b) << (24 - self.n);
                 self.n += 8;
+                if real {
+                    self.real += 8;
+                }
             }
+        }
+
+        /// Whether every bit left to read is a zero after the end of the
+        /// data. A block of a valid scan never starts so: it has at least
+        /// one bit of its own.
+        fn exhausted(&self) -> bool {
+            self.marker.is_some() && self.real == 0
         }
 
         fn bits(&mut self, count: u32) -> u32 {
@@ -2971,6 +3016,7 @@ mod image_hash {
             let v = self.acc >> (32 - count);
             self.acc <<= count;
             self.n -= count;
+            self.real = self.real.saturating_sub(count);
             v
         }
 
@@ -3003,6 +3049,7 @@ mod image_hash {
         fn restart(&mut self) -> bool {
             self.acc = 0;
             self.n = 0;
+            self.real = 0;
             while self.marker.is_none() {
                 match self.byte() {
                     None => return false,
@@ -3033,6 +3080,7 @@ mod image_hash {
         fn finish(&mut self) -> Option<u8> {
             self.acc = 0;
             self.n = 0;
+            self.real = 0;
             loop {
                 if let Some(m) = self.marker.take() {
                     // A restart marker inside a scan we are skipping.
@@ -3108,6 +3156,10 @@ mod image_hash {
         // One DC value per block of the first component; `i32::MIN` is unread.
         let mut luma_dc: Vec<i32> = Vec::new();
         let mut pending: Option<u8> = None;
+        // Bytes of scan data read in the scans so far, and the blocks
+        // decoded from zero bits after the data of a scan ran out.
+        let mut scan_read = 0usize;
+        let mut padded = 0usize;
         loop {
             let m = match pending.take() {
                 Some(m) => m,
@@ -3250,12 +3302,7 @@ mod image_hash {
                     }
                     let (ss, se, a) = (s[1 + 2 * n], s[2 + 2 * n], s[3 + 2 * n]);
                     let (ah, al) = (a >> 4, u32::from(a & 15));
-                    let mut bits = Bits {
-                        r: &mut r,
-                        acc: 0,
-                        n: 0,
-                        marker: None,
-                    };
+                    let mut bits = Bits::new(&mut r);
                     // A progressive file sends the DC values first (cut to fewer bits
                     // when `al` is not 0) and the missing bits in later scans.
                     let reads_dc = if f.progressive { ss == 0 } else { true };
@@ -3279,9 +3326,11 @@ mod image_hash {
                             &quant,
                             &mut bits,
                             &mut luma_dc,
+                            (scan_read, &mut padded),
                         )?;
                     }
                     pending = bits.finish();
+                    scan_read += bits.read;
                     pending?;
                 }
                 0xE0..=0xED | 0xEF | 0xFE | 0xC8 | 0xCC | 0xDC..=0xDF | 0xF0..=0xFD => {
@@ -3296,10 +3345,11 @@ mod image_hash {
             return None;
         }
         let mut plane = begin(bw, bh)?;
-        let q0 = quant[f.comps[0].3][0] as i32;
+        // 64 bits: a DC value and a 16-bit quantizer can overflow 32.
+        let q0 = i64::from(quant[f.comps[0].3][0]);
         for by in 0..bh {
             for bx in 0..bw {
-                let mean = ((luma_dc[by * bw + bx] * q0 + 4) >> 3) + 128;
+                let mean = ((i64::from(luma_dc[by * bw + bx]) * q0 + 4) >> 3) + 128;
                 plane.put(bx, by, mean.clamp(0, 255) as u8);
             }
         }
@@ -3322,6 +3372,7 @@ mod image_hash {
         quant: &[[u32; 64]; 4],
         bits: &mut Bits<'_, R>,
         luma_dc: &mut [i32],
+        (read_before, padded): (usize, &mut usize),
     ) -> Option<()> {
         let _ = quant;
         let (bw0, bh0) = f.blocks(0);
@@ -3336,6 +3387,10 @@ mod image_hash {
             )
         };
         let mut counter = 0usize;
+        // The DC difference that a block read from zero bits gives, for each
+        // component of the scan: the same for every such block, because
+        // the bits and the tables are the same.
+        let mut zero_block: Vec<Option<i32>> = vec![None; scan.len()];
         for my in 0..mcus_y {
             for mx in 0..mcus_x {
                 if restart > 0 && counter > 0 && counter.is_multiple_of(restart) {
@@ -3350,6 +3405,20 @@ mod image_hash {
                     let (nh, nv) = if scan.len() == 1 { (1, 1) } else { (ch, cv) };
                     for v in 0..nv {
                         for h in 0..nh {
+                            let zeros = bits.exhausted();
+                            if zeros {
+                                // The data ran out before this block. The
+                                // rest of the picture is decoded from zero
+                                // bits, as libjpeg does for a cut file. But
+                                // the header can ask for 400 million
+                                // pixels and the file can hold many scans,
+                                // so this work has a limit that grows with
+                                // the data read: a 12 KB file took 5 s.
+                                *padded += 1;
+                                if *padded > PADDED_BLOCKS + 8 * (read_before + bits.read) {
+                                    return None;
+                                }
+                            }
                             if let Some(bit_at) = refine {
                                 // One more bit of this block's DC value.
                                 let bit = bits.bits(1) as i32;
@@ -3361,12 +3430,23 @@ mod image_hash {
                                 }
                                 continue;
                             }
-                            let dctab = dc.get(dt)?.as_ref()?;
-                            let t = u32::from(bits.symbol(dctab)?);
-                            if t > 16 {
-                                return None;
-                            }
-                            pred[si] += bits.extend(t);
+                            let cached = if zeros { zero_block[si] } else { None };
+                            let diff = match cached {
+                                Some(diff) => diff,
+                                None => {
+                                    let dctab = dc.get(dt)?.as_ref()?;
+                                    let t = u32::from(bits.symbol(dctab)?);
+                                    if t > 16 {
+                                        return None;
+                                    }
+                                    bits.extend(t)
+                                }
+                            };
+                            // Saturating: a hostile table can give a
+                            // difference of -65,535 for each block, and
+                            // 32,769 of them overflowed (a panic in a
+                            // debug build).
+                            pred[si] = pred[si].saturating_add(diff);
                             if ci == 0 {
                                 let (bx, by) = (mx * nh + h, my * nv + v);
                                 if bx < bw0 && by < bh0 {
@@ -3376,6 +3456,11 @@ mod image_hash {
                                         pred[si]
                                     };
                                 }
+                            }
+                            if cached.is_some() {
+                                // The AC part read from zero bits ended
+                                // the same way the first time.
+                                continue;
                             }
                             if !progressive {
                                 let actab = ac.get(at)?.as_ref()?;
@@ -3394,6 +3479,9 @@ mod image_hash {
                                     bits.bits(s);
                                     k += 1;
                                 }
+                            }
+                            if zeros {
+                                zero_block[si] = Some(diff);
                             }
                         }
                     }
@@ -4958,7 +5046,10 @@ mod doc_text {
                 name = rest;
             } else if is_name(c) || c == '[' {
                 if start > 0 && chars[start - 1] == '#' {
-                    // `#REF!` and friends.
+                    // `#REF!` and friends. The first character is always
+                    // skipped: a `[` is not a name character, and `#[`
+                    // left `i` where it was, so the loop never ended.
+                    i += 1;
                     while i < chars.len() && is_name(chars[i]) {
                         i += 1;
                     }
@@ -5297,6 +5388,34 @@ mod doc_text {
             assert!(sheets("Table1[Col]+SUM(A1:B2)+Name").is_empty());
             assert!(sheets("").is_empty());
             assert!(sheets("'unterminated!A1").is_empty());
+        }
+
+        /// `#[` made `formula_sheets` loop for ever: the skip of an error
+        /// name such as `#REF!` did not move past a `[`. The second input
+        /// is the one that the fuzz run of phase 0c found (target
+        /// `formula_references`, iteration 1893, input seed
+        /// 14968263386026622545), byte for byte
+        /// (docs/history/34-graph-parser-fuzzing.md).
+        #[cfg(any(feature = "xlsx", feature = "npy"))]
+        #[test]
+        fn an_error_name_before_a_bracket_ends() {
+            assert!(formula_sheets("#[").is_empty());
+            let found = "\u{1b}2]Sh%et1%A1#[1\u{10}]'Q 1'!B2";
+            assert_eq!(found.len(), 25);
+            assert_eq!(
+                formula_sheets(found),
+                [FormulaSheet {
+                    external: None,
+                    sheet: "Q 1".to_string()
+                }]
+            );
+            assert_eq!(
+                formula_sheets("#[1]Data!A1+#REF!+Other!B2")
+                    .into_iter()
+                    .map(|r| r.sheet)
+                    .collect::<Vec<_>>(),
+                ["Data", "Other"]
+            );
         }
 
         #[cfg(any(feature = "xlsx", feature = "npy"))]
@@ -17275,6 +17394,104 @@ mod image_hash_tests {
         out
     }
 
+    /// A grey 64 x 64 PNG whose zlib stream holds the rows in a stored
+    /// block and then `copies` copies of 258 bytes (fixed Huffman codes,
+    /// 13 bits each): data after the picture, about 160 times the size of
+    /// its codes.
+    fn png_with_a_long_tail(copies: usize) -> Vec<u8> {
+        let (w, h) = (64usize, 64usize);
+        let mut raw = Vec::new();
+        for y in 0..h {
+            raw.push(0);
+            raw.extend((0..w).map(|x| ((x * 4 + y * 2) % 256) as u8));
+        }
+        // Bits are packed from the low end of each byte; a Huffman code is
+        // sent from its high bit.
+        fn code(bits: &mut Vec<bool>, v: u32, n: u32) {
+            for i in (0..n).rev() {
+                bits.push((v >> i) & 1 == 1);
+            }
+        }
+        let mut bits: Vec<bool> = Vec::new();
+        bits.push(true); // BFINAL
+        bits.extend([true, false]); // BTYPE 01 (fixed codes), low bit first
+        for _ in 0..copies {
+            code(&mut bits, 0b1100_0101, 8); // length code 285: 258 bytes
+            code(&mut bits, 0, 5); // distance code 0: distance 1
+        }
+        code(&mut bits, 0, 7); // end of block (256)
+        let mut tail = vec![0u8; bits.len().div_ceil(8)];
+        for (i, b) in bits.iter().enumerate() {
+            if *b {
+                tail[i / 8] |= 1 << (i % 8);
+            }
+        }
+        let mut z = vec![0x78, 0x01, 0x00]; // a stored block, not the last
+        z.extend((raw.len() as u16).to_le_bytes());
+        z.extend((!(raw.len() as u16)).to_le_bytes());
+        z.extend(&raw);
+        z.extend(tail);
+        z.extend([0, 0, 0, 0]);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, data) in [
+            (b"IHDR", {
+                let mut d = (w as u32).to_be_bytes().to_vec();
+                d.extend((h as u32).to_be_bytes());
+                d.extend([8, 0, 0, 0, 0]);
+                d
+            }),
+            (b"IDAT", z),
+            (b"IEND", Vec::new()),
+        ] {
+            out.extend((data.len() as u32).to_be_bytes());
+            out.extend(kind);
+            out.extend(&data);
+            out.extend([0, 0, 0, 0]);
+        }
+        out
+    }
+
+    /// The stream goes on long after the picture: 200,000 copies of 258
+    /// bytes, 52 MB from 325 KB. All of it was inflated and thrown away
+    /// (found by `fuzz_tests`, target `image_meta_png`). The rows now
+    /// refuse data after the last row, which ends the inflation, and the
+    /// picture is the same.
+    #[test]
+    fn a_stream_that_goes_on_after_the_picture_stops_there() {
+        let tmp = std::env::temp_dir().join(format!("sniff-rs-ihtl-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let short = tmp.join("short.png");
+        let long = tmp.join("long.png");
+        std::fs::write(&short, png_with_a_long_tail(1)).unwrap();
+        std::fs::write(&long, png_with_a_long_tail(200_000)).unwrap();
+        let start = std::time::Instant::now();
+        let p = plane(&long).expect("a plane");
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        let q = plane(&short).expect("a plane");
+        assert_eq!((p.w, p.h), (64, 64));
+        assert_eq!(p.data, q.data);
+        // Row 1, column 3: 3 * 4 + 1 * 2.
+        assert_eq!(p.data[64 + 3], 14);
+        assert_eq!(hash(&long), hash(&short));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// The input of the fuzz run that found it (target `image_meta_png`,
+    /// input seed 10784650072093543060), byte for byte: a PNG of 160 x 120
+    /// whose IDAT length field is broken, so the rest of the file is its
+    /// stream. About 10 MB came after the picture, and then the end of the
+    /// file, which was an error: no picture. The picture is now complete
+    /// before the extra data, and that ends it.
+    #[test]
+    fn the_png_that_the_fuzz_run_found_ends_with_its_picture() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/malformed_png_long_stream.png");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 10_344);
+        let p = plane(&path).expect("a plane");
+        assert_eq!((p.w, p.h), (160, 120));
+    }
+
     #[test]
     fn every_png_filter_is_undone() {
         // A row per filter type 0..4 over a 40-pixel-wide image whose true
@@ -17326,6 +17543,94 @@ mod image_hash_tests {
         for (r, row) in ramp.iter().enumerate() {
             assert_eq!(&p.data[r * w..(r + 1) * w], &row[..], "row {r}");
         }
+    }
+
+    /// The input of the fuzz run of phase 0c that found it (target
+    /// `image_hash_jpeg`, input seed 627962618295326601), byte for byte: a
+    /// JPEG of 12,027 bytes whose frame header says 65,535 pixels wide.
+    /// Its data runs out after a few blocks, and the other 220,000 blocks
+    /// were decoded from zero bits, 5 s in a debug build
+    /// (docs/history/34-graph-parser-fuzzing.md). The decoder now stops
+    /// when the blocks read from zero bits pass a limit that grows with the
+    /// data, and the picture has no hash.
+    #[test]
+    fn a_frame_far_larger_than_its_data_stops_soon() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/malformed_jpeg_wide_frame.jpg");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 12_027);
+        let start = std::time::Instant::now();
+        assert_eq!(hash(&path), None);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    /// A grey JPEG, 8,000 blocks wide and `rows` blocks high, with one DC
+    /// table whose only code (`0`) means a difference of 16 bits, one AC
+    /// table whose only code (`0`) ends the block, and `scans` scans: the
+    /// first holds `data`, the others hold nothing.
+    fn wide_grey_jpeg(rows: u16, scans: usize, data: &[u8]) -> Vec<u8> {
+        let mut j = vec![0xFF, 0xD8];
+        // Quantization table 0: all ones.
+        j.extend([0xFF, 0xDB, 0, 67, 0]);
+        j.extend([1u8; 64]);
+        // Frame: 8 bits, 8 x rows high, 64,000 wide, one component.
+        j.extend([0xFF, 0xC0, 0, 11, 8]);
+        j.extend((rows * 8).to_be_bytes());
+        j.extend(64_000u16.to_be_bytes());
+        j.extend([1, 1, 0x11, 0]);
+        // DC table 0: one code of length 1, the value 16.
+        j.extend([0xFF, 0xC4, 0, 20, 0x00, 1]);
+        j.extend([0u8; 15]);
+        j.push(16);
+        // AC table 0: one code of length 1, the value 0 (end of block).
+        j.extend([0xFF, 0xC4, 0, 20, 0x10, 1]);
+        j.extend([0u8; 15]);
+        j.push(0);
+        // Scan: the one component, tables 0 and 0, Ss 0, Se 63, Ah Al 0.
+        for k in 0..scans {
+            j.extend([0xFF, 0xDA, 0, 8, 1, 1, 0x00, 0, 63, 0]);
+            if k == 0 {
+                j.extend(data);
+            }
+        }
+        j.extend([0xFF, 0xD9]);
+        j
+    }
+
+    /// Each block of all-zero bits has a DC difference of -65,535. After
+    /// 32,769 blocks the sum passed `i32::MIN`: a panic in a debug build
+    /// (found by a review of the decoder in phase 0c). The sum now
+    /// saturates. 40,000 blocks take 18 bits each: 90,000 bytes of real
+    /// zero data, and then the zeros after the end of the data.
+    #[test]
+    fn dc_differences_that_overflow_saturate() {
+        let tmp = std::env::temp_dir().join(format!("sniff-rs-ihov-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        for (name, data) in [("real", vec![0u8; 90_000]), ("cut", vec![0u8; 8_000])] {
+            let path = tmp.join(format!("{name}.jpg"));
+            std::fs::write(&path, wide_grey_jpeg(5, 1, &data)).unwrap();
+            // A flat picture (every block clamps to black) has no hash.
+            assert_eq!(hash(&path), None, "{name}");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// A frame of 384 million pixels (6 million blocks) and 200 scans with
+    /// no data: each scan decoded every block from zero bits, minutes of
+    /// work from a file of 2,130 bytes (found by a review of the decoder in
+    /// phase 0c). The blocks read from zero bits now have a limit for the
+    /// whole file, and the picture has no hash.
+    #[test]
+    fn many_empty_scans_stop_soon() {
+        let tmp = std::env::temp_dir().join(format!("sniff-rs-ihsc-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("scans.jpg");
+        std::fs::write(&path, wide_grey_jpeg(750, 200, &[])).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(hash(&path), None);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
