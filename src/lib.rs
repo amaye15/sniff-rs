@@ -21270,11 +21270,11 @@ fn run_single_file(args: &Args, output_format: &OutputFormat) -> Result<()> {
         return run_sql_output(
             args,
             output_format,
-            &file_name,
+            file_name,
             format,
-            &tables,
-            &read_path,
-            &logical_path,
+            tables,
+            read_path,
+            logical_path,
             resolved_skip_rows,
             load_target.as_ref(),
             table_count,
@@ -21282,7 +21282,7 @@ fn run_single_file(args: &Args, output_format: &OutputFormat) -> Result<()> {
         );
     }
 
-    let rendered = render_output(&file_name, format, &tables, output_format)?;
+    let rendered = render_output(file_name, format, tables, output_format)?;
 
     // '-' means "write to stdout" - and when it does, the status line goes to
     // stderr so stdout stays pure output a script or agent can pipe directly
