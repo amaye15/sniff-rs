@@ -21524,3 +21524,398 @@ fn a_query_on_the_folder_graph_wrote_reads_its_graph_json() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// `sniff-rs mcp`: the MCP server, driven over its stdin and stdout
+// ---------------------------------------------------------------------------
+
+/// A running `sniff-rs mcp`. A thread reads its stdout, so a reply that
+/// never comes fails the test after a timeout instead of hanging it.
+struct McpServer {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl McpServer {
+    fn start(args: &[&str]) -> McpServer {
+        use std::io::BufRead as _;
+        let mut child = Command::new(bin())
+            .arg("mcp")
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("failed to start sniff-rs mcp");
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        McpServer {
+            child,
+            stdin,
+            lines,
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        use std::io::Write as _;
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn reply(&mut self) -> serde_json::Value {
+        let line = self
+            .lines
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("no reply from sniff-rs mcp");
+        assert!(!line.contains('\n'));
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"))
+    }
+
+    fn ask(&mut self, line: &str) -> serde_json::Value {
+        self.send(line);
+        self.reply()
+    }
+
+    fn initialize(&mut self, revision: &str) -> serde_json::Value {
+        let reply = self.ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":0,"method":"initialize","params":{{"protocolVersion":"{revision}","capabilities":{{}},"clientInfo":{{"name":"test","version":"1"}}}}}}"#
+        ));
+        self.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        reply
+    }
+
+    /// `tools/call` with `id`, and the reply.
+    fn call(&mut self, id: u64, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        });
+        let reply = self.ask(&request.to_string());
+        assert_eq!(reply["id"], id, "{reply}");
+        reply
+    }
+
+    /// Closes stdin and waits for the exit status.
+    fn finish(mut self) -> std::process::ExitStatus {
+        drop(self.stdin.take());
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(60) {
+                let _ = self.child.kill();
+                panic!("sniff-rs mcp did not exit at the end of its input");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for McpServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The stdout of a CLI query, parsed as JSON.
+fn cli_json(args: &[&str]) -> serde_json::Value {
+    let out = run_graph(args);
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// The stdout of a CLI query, as text.
+fn cli_text(args: &[&str]) -> String {
+    let out = run_graph(args);
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn mcp_initialize_echoes_a_known_revision_and_offers_the_newest_otherwise() {
+    let dir = fixture("edge_knowledge_graph");
+    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+    let reply = server.initialize("2025-06-18");
+    assert_eq!(reply["id"], 0);
+    let result = &reply["result"];
+    assert_eq!(result["protocolVersion"], "2025-06-18");
+    assert_eq!(result["serverInfo"]["name"], "sniff-rs");
+    assert_eq!(result["capabilities"]["tools"]["listChanged"], false);
+    let lines = result["instructions"].as_str().unwrap().lines().count();
+    assert!((5..=10).contains(&lines), "{lines} lines of instructions");
+    // A legacy result has no modern fields.
+    assert!(result.get("resultType").is_none());
+    assert!(server.finish().success());
+
+    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+    let reply = server.initialize("1999-01-01");
+    assert_eq!(reply["result"]["protocolVersion"], "2026-07-28");
+    assert!(server.finish().success());
+}
+
+#[test]
+fn mcp_lists_its_tools_with_schemas_that_refuse_other_arguments() {
+    let dir = fixture("edge_knowledge_graph");
+    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+    server.initialize("2025-06-18");
+    let reply = server.ask(r#"{"jsonrpc":"2.0","id":"list","method":"tools/list"}"#);
+    assert_eq!(reply["id"], "list");
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "search",
+            "explain",
+            "neighbors",
+            "path",
+            "subgraph",
+            "communities",
+            "rank",
+            "report",
+            "profile_file",
+            "rebuild"
+        ]
+    );
+    for t in tools {
+        assert_eq!(t["inputSchema"]["type"], "object", "{t}");
+        assert_eq!(t["inputSchema"]["additionalProperties"], false, "{t}");
+        assert!(t["title"].is_string(), "{t}");
+        assert_eq!(t["annotations"]["readOnlyHint"], true, "{t}");
+    }
+    assert!(server.finish().success());
+
+    // 2024-11-05 has no titles and no annotations.
+    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+    server.initialize("2024-11-05");
+    let reply = server.ask(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    for t in reply["result"]["tools"].as_array().unwrap() {
+        assert!(
+            t.get("title").is_none() && t.get("annotations").is_none(),
+            "{t}"
+        );
+    }
+    assert!(server.finish().success());
+}
+
+#[test]
+fn mcp_search_and_explain_give_what_the_cli_gives() {
+    let dir = fixture("edge_knowledge_graph");
+    let d = dir.to_str().unwrap();
+    let mut server = McpServer::start(&[d]);
+    server.initialize("2025-11-25");
+
+    let reply = server.call(1, "search", serde_json::json!({"query": "customer"}));
+    let result = &reply["result"];
+    assert_eq!(result["isError"], false, "{reply}");
+    assert_eq!(
+        result["structuredContent"],
+        cli_json(&["search", d, "customer", "--output-format", "json"])
+    );
+    assert_eq!(
+        result["content"][0]["text"].as_str().unwrap().trim_end(),
+        cli_text(&["search", d, "customer"]).trim_end()
+    );
+
+    let reply = server.call(2, "explain", serde_json::json!({"node": "crm/orders.json"}));
+    let result = &reply["result"];
+    assert_eq!(result["isError"], false, "{reply}");
+    assert_eq!(
+        result["structuredContent"],
+        cli_json(&["explain", d, "crm/orders.json", "--output-format", "json"])
+    );
+    assert_eq!(
+        result["content"][0]["text"].as_str().unwrap().trim_end(),
+        cli_text(&["explain", d, "crm/orders.json"]).trim_end()
+    );
+    assert!(server.finish().success());
+}
+
+#[test]
+fn mcp_an_unknown_node_is_a_tool_error_not_a_protocol_error() {
+    let dir = fixture("edge_knowledge_graph");
+    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+    server.initialize("2025-06-18");
+    let reply = server.call(
+        7,
+        "explain",
+        serde_json::json!({"node": "no/such/file.csv"}),
+    );
+    assert!(reply.get("error").is_none(), "{reply}");
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(reply["result"].get("structuredContent").is_none());
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("no/such/file.csv"), "{text}");
+    // An argument the schema refuses is -32602 in 2025-06-18 ...
+    let reply = server.call(8, "search", serde_json::json!({"query": "x", "top": 0}));
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    // ... and an unknown tool is -32602 in every revision.
+    let reply = server.call(9, "nope", serde_json::json!({}));
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    assert!(server.finish().success());
+
+    // From 2025-11-25 on, a schema error is a tool error the model can read.
+    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+    server.initialize("2025-11-25");
+    let reply = server.call(1, "search", serde_json::json!({"query": "x", "top": 0}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(server.finish().success());
+}
+
+#[test]
+fn mcp_profile_file_reads_inside_the_directory_only() {
+    let dir = fixture("edge_knowledge_graph");
+    let d = dir.to_str().unwrap();
+    let mut server = McpServer::start(&[d]);
+    server.initialize("2025-06-18");
+    let reply = server.call(
+        1,
+        "profile_file",
+        serde_json::json!({"path": "crm/customers.csv"}),
+    );
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let file = dir.join("crm/customers.csv");
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        cli_json(&[file.to_str().unwrap(), "-", "--output-format", "json"])
+    );
+    // The repository's Cargo.toml exists, so only the bound refuses it.
+    let reply = server.call(
+        2,
+        "profile_file",
+        serde_json::json!({"path": "../edge_knowledge_graph/../../../Cargo.toml"}),
+    );
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("outside"), "{text}");
+    let reply = server.call(3, "profile_file", serde_json::json!({"path": "/etc/hosts"}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(server.finish().success());
+}
+
+#[test]
+#[cfg(unix)]
+fn mcp_profile_file_refuses_a_symlink_that_leads_out_of_the_directory() {
+    let outside = TempDir::new();
+    std::fs::write(outside.path().join("secret.csv"), "a,b\n1,2\n").unwrap();
+    let served = TempDir::new();
+    std::fs::write(served.path().join("data.csv"), "id,name\n1,x\n2,y\n").unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("secret.csv"),
+        served.path().join("link.csv"),
+    )
+    .unwrap();
+    let mut server = McpServer::start(&[served.path().to_str().unwrap()]);
+    server.initialize("2025-06-18");
+    let reply = server.call(1, "profile_file", serde_json::json!({"path": "link.csv"}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let reply = server.call(2, "profile_file", serde_json::json!({"path": "data.csv"}));
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(server.finish().success());
+}
+
+#[test]
+fn mcp_malformed_json_is_a_parse_error_and_the_server_goes_on() {
+    let dir = fixture("edge_knowledge_graph");
+    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+    server.initialize("2025-06-18");
+    let reply = server.ask("{\"jsonrpc\":\"2.0\",\"id\":1,");
+    assert_eq!(reply["error"]["code"], -32700, "{reply}");
+    assert!(reply["id"].is_null());
+    // A notification gets no reply: the next line is the ping's answer.
+    server.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#);
+    let reply = server.ask(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#);
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"], serde_json::json!({}));
+    // A batch is not a message of this revision.
+    let reply = server.ask(r#"[{"jsonrpc":"2.0","id":3,"method":"ping"}]"#);
+    assert_eq!(reply["error"]["code"], -32600, "{reply}");
+    assert!(server.finish().success());
+}
+
+#[test]
+fn mcp_an_unknown_method_is_method_not_found() {
+    let dir = fixture("edge_knowledge_graph");
+    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+    server.initialize("2025-06-18");
+    let reply = server.ask(r#"{"jsonrpc":"2.0","id":"x","method":"resources/list"}"#);
+    assert_eq!(reply["id"], "x");
+    assert_eq!(reply["error"]["code"], -32601, "{reply}");
+    assert!(server.finish().success());
+}
+
+#[test]
+fn mcp_exits_0_at_the_end_of_its_input() {
+    let dir = fixture("edge_knowledge_graph");
+    // Before any message, while the graph still loads.
+    let server = McpServer::start(&[dir.to_str().unwrap()]);
+    assert!(server.finish().success());
+    // A table-level input is refused at the start, with exit 1.
+    let out = run_graph(&[
+        "mcp",
+        fixture("edge_knowledge_graph/crm/customers.csv")
+            .to_str()
+            .unwrap(),
+    ]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("table-level input"));
+}
+
+#[test]
+fn mcp_the_modern_revision_names_itself_in_each_request() {
+    let dir = fixture("edge_knowledge_graph");
+    let d = dir.to_str().unwrap();
+    let mut server = McpServer::start(&[d]);
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let reply = server.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta}}}}}"#
+    ));
+    let result = &reply["result"];
+    assert_eq!(result["resultType"], "complete", "{reply}");
+    assert_eq!(result["supportedVersions"][0], "2026-07-28");
+    assert!(result["ttlMs"].is_u64() && result["cacheScope"].is_string());
+    assert_eq!(
+        result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "sniff-rs"
+    );
+    let reply = server.ask(&format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"communities","arguments":{{}},{meta}}}}}"#
+    ));
+    assert_eq!(reply["result"]["resultType"], "complete", "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        cli_json(&["communities", d, "--output-format", "json"])
+    );
+    // An unknown revision names the ones this server speaks.
+    let reply = server.ask(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+    );
+    assert_eq!(reply["error"]["code"], -32022, "{reply}");
+    assert_eq!(reply["error"]["data"]["requested"], "2099-01-01");
+    assert!(server.finish().success());
+}

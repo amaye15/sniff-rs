@@ -2013,3 +2013,214 @@ fn scaling_probe_documents() {
     }));
     finish_probe(flagged);
 }
+
+// ---------------------------------------------------------------------------
+// sniff-rs mcp: the JSON-RPC messages and the line reader
+// ---------------------------------------------------------------------------
+
+/// A server over a scratch folder of three small files, with panics left
+/// to the harness. The folder must live as long as the server.
+fn mcp_server(tag: &str) -> (Scratch, crate::mcp_server::Server) {
+    let dir = Scratch::new(tag);
+    dir.file(
+        "customers.csv",
+        b"id,email\n1,a@example.com\n2,b@example.com\n",
+    );
+    dir.file(
+        "orders.csv",
+        b"order_id,customer_id,email\n10,1,a@example.com\n11,2,b@example.com\n",
+    );
+    dir.file(
+        "notes.md",
+        b"# Notes\nAsk a@example.com about orders.csv.\n",
+    );
+    let mut server =
+        crate::mcp_server::Server::start(dir.0.clone(), None, Default::default()).unwrap();
+    server.catch_panics = false;
+    (dir, server)
+}
+
+const MCP_META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+
+/// One valid line of each kind the server reads.
+fn mcp_lines() -> Vec<String> {
+    let call = |id: u32, tool: &str, args: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{args}}}}}"#
+        )
+    };
+    let mut v = vec![
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"f","version":"1"}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.to_string(),
+        format!(r#"{{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{{{MCP_META}}}}}"#),
+        format!(r#"{{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{{{MCP_META}}}}}"#),
+        r#"[{"jsonrpc":"2.0","id":5,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}]"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":6,"result":{}}"#.to_string(),
+        call(7, "search", r#"{"query":"email orders*","type":"file","top":5}"#),
+        call(8, "explain", r#"{"node":"customers.csv"}"#),
+        call(9, "neighbors", r#"{"node":"orders.csv","depth":2,"relation":["joins","mentions"]}"#),
+        call(10, "path", r#"{"from":"customers.csv","to":"notes.md","paths":3}"#),
+        call(11, "subgraph", r#"{"nodes":["customers.csv"],"communities":[0],"depth":2}"#),
+        call(12, "communities", r#"{"top":2,"members":true,"confidence":"inferred"}"#),
+        call(13, "rank", r#"{"top":3,"sort":"importance","min_score":0.1}"#),
+        call(14, "report", "{}"),
+        call(15, "profile_file", r#"{"path":"customers.csv","samples":2}"#),
+        call(16, "profile_file", r#"{"path":"../../etc/passwd"}"#),
+        call(17, "search", r#"{"query":"x","top":0}"#),
+    ];
+    v.push(format!(
+        r#"{{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{{"name":"search","arguments":{{"query":"a"}},{MCP_META}}}}}"#
+    ));
+    v
+}
+
+const MCP_TOKENS: &[&[u8]] = &[
+    b"{",
+    b"}",
+    b"[",
+    b"]",
+    b"\"",
+    b":",
+    b",",
+    b"\\",
+    b"\\u0000",
+    b"\\ud800",
+    b"null",
+    b"true",
+    b"-0",
+    b"1e999",
+    b"1.0",
+    b"18446744073709551616",
+    b"\"id\":",
+    b"\"method\":",
+    b"\"params\":",
+    b"\"arguments\":",
+    b"\"_meta\":",
+    b"\"jsonrpc\":\"2.0\"",
+    b"\"tools/call\"",
+    b"\"initialize\"",
+    b"\"2025-03-26\"",
+    b"\"2026-07-28\"",
+    b"\"io.modelcontextprotocol/protocolVersion\"",
+    b"\"depth\":6",
+    b"\"top\":200",
+    b"\r",
+    b"\n",
+    b"\xff",
+    b"\xc3",
+];
+
+/// A reply is one line of JSON.
+fn check_mcp_reply(reply: &str) {
+    assert!(!reply.contains('\n'), "a reply with a newline: {reply}");
+    assert!(
+        crate::json_support::from_str(reply).is_ok(),
+        "a reply that is not JSON: {reply}"
+    );
+}
+
+#[test]
+fn fuzz_mcp_messages() {
+    let (_dir, server) = mcp_server("mcp-messages");
+    let server = std::cell::RefCell::new(server);
+    let seeds: Vec<Vec<u8>> = mcp_lines().into_iter().map(String::into_bytes).collect();
+    let ping = br#"{"jsonrpc":"2.0","id":"alive","method":"ping"}"#;
+    fuzz("mcp_messages", &seeds, MCP_TOKENS, true, |input| {
+        let mut s = server.borrow_mut();
+        // A session in 2025-03-26, so that batches run too.
+        s.handle_line(mcp_lines()[0].as_bytes());
+        // A mutation can copy a span many times; each line is one tool
+        // call, so the first 8 lines keep one input within the time budget.
+        for line in input.split(|&b| b == b'\n').take(8) {
+            if let Some(reply) = s.handle_line(line) {
+                check_mcp_reply(&reply);
+            }
+        }
+        // The server still answers after the input.
+        let reply = s.handle_line(ping).expect("no answer to a ping");
+        assert!(reply.contains("\"alive\""), "{reply}");
+    });
+}
+
+#[test]
+fn fuzz_mcp_stream() {
+    let (_dir, server) = mcp_server("mcp-stream");
+    let server = std::cell::RefCell::new(server);
+    // This target is about the framing (line ends, long lines, bytes that
+    // are not UTF-8), so its seeds hold no tool call: a mutation that
+    // copies a span 100 times would make 100 tool calls in one input.
+    // `fuzz_mcp_messages` fuzzes the tool calls.
+    let lines: Vec<String> = mcp_lines().into_iter().take(8).collect();
+    let seeds = vec![
+        lines.join("\n").into_bytes(),
+        lines[..4].join("\r\n").into_bytes(),
+        format!("{}\n\n  \n{{bad\n[]\n{}", lines[0], lines[6]).into_bytes(),
+    ];
+    fuzz("mcp_stream", &seeds, MCP_TOKENS, true, |input| {
+        // The first 32 lines: a debug build takes about 19 ms for one
+        // `tools/list`, and a copied span can make hundreds of them. A
+        // line keeps its full length, so long lines are still read.
+        let end = input
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .nth(31)
+            .map_or(input.len(), |(i, _)| i + 1);
+        let mut out = Vec::new();
+        server
+            .borrow_mut()
+            .serve(std::io::Cursor::new(&input[..end]), &mut out)
+            .expect("serve failed on an in-memory stream");
+        let text = std::str::from_utf8(&out).expect("output that is not UTF-8");
+        for line in text.lines() {
+            check_mcp_reply(line);
+        }
+    });
+}
+
+#[test]
+fn mcp_survives_long_lines_deep_nesting_and_bad_utf8() {
+    let (_dir, mut server) = mcp_server("mcp-hostile");
+    let mut input = Vec::new();
+    // One line longer than the bound, then deep nesting, invalid UTF-8, a
+    // lone surrogate, and a truncated message; a ping after each.
+    let ping = |id: u32| format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}\n");
+    input.extend(b"{\"x\":\"");
+    input.extend(std::iter::repeat_n(b'a', crate::mcp_server::MAX_LINE + 10));
+    input.extend(b"\"}\n");
+    input.extend(ping(1).bytes());
+    input.extend(std::iter::repeat_n(b'[', 1_000_000));
+    input.push(b'\n');
+    input.extend(ping(2).bytes());
+    input.extend(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"\xff\xfe\"}\n");
+    input.extend(ping(3).bytes());
+    input.extend(br#"{"jsonrpc":"2.0","id":"\ud800","method":"ping"}"#);
+    input.push(b'\n');
+    input.extend(ping(4).bytes());
+    input.extend(br#"{"jsonrpc":"2.0","id":5,"method":"tools/li"#);
+    let mut out = Vec::new();
+    server.serve(std::io::Cursor::new(input), &mut out).unwrap();
+    let replies: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+    for r in &replies {
+        check_mcp_reply(r);
+    }
+    let codes: Vec<String> = replies
+        .iter()
+        .map(|r| {
+            let v = crate::json_support::from_str(r).unwrap();
+            match v.get("error").and_then(|e| e.get("code")) {
+                Some(c) => c.to_string(),
+                None => format!("ok {}", v.get("id").unwrap()),
+            }
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "-32600", "ok 1", "-32700", "ok 2", "-32700", "ok 3", "-32700", "ok 4", "-32700"
+        ],
+        "{replies:?}"
+    );
+}
