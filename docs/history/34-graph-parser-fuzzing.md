@@ -74,9 +74,9 @@ of targets changes the bytes of the whole archive.
 The tests of a suite run in parallel, and other programs share the
 machine. A call that takes longer than the budget is timed up to three
 more times, and the lowest time counts. One retime was not enough: at 300
-inputs, 13 of the 45 targets failed on time in a suite run beside a
-build. Each of those inputs took about 1 s when it ran alone
-(`SNIFF_FUZZ_REPLAY`).
+inputs, in a suite run beside a build, 13 of the 45 targets failed on
+time. One of those inputs showed a real problem (finding 10). The others
+took 0.14 to 1.9 s when they ran alone (`SNIFF_FUZZ_REPLAY`).
 
 The time budget finds a slow input, but it cannot tell a slow parser from
 a busy machine. So each slow input was also replayed alone, and at four
@@ -146,7 +146,9 @@ there, except where the text says otherwise.
    `\u{`: time grew with the square of the run. The position of the next
    `}` is now kept. Tests: `a_run_of_unicode_escape_openers_takes_linear_time`,
    and `unescape_gives_what_the_first_version_gave` (4,000 random strings
-   against a copy of the first version).
+   against a copy of the first version). End to end (release), a
+   Python file with 150,000 `\u{` in one string: the baseline did not
+   finish in 60 s; the new binary takes 0.16 s.
 6. **Python: a run of adjacent string literals** (the record of the first
    executor does not say which tool) copied the joined
    string for each piece. The join is now in place. Test:
@@ -156,6 +158,8 @@ there, except where the text says otherwise.
    the text for each opener. A search that finds nothing is not done
    again. Tests: `dbt_markers_in_long_runs_take_linear_time`, and
    `dbt_pass_gives_what_the_first_version_gave` (4,000 random strings).
+   End to end (release), a SQL file of 100,000 `{{`: the baseline did not
+   finish in 60 s; the new binary takes 0.13 s.
 8. **Regex: nested repeats of an empty group** (the record does not say
    which tool) such as `(?:(?:(?:){100}){100}){100}`: the
    compiler counted 100 to the power of the depth, and the size cap never
@@ -182,26 +186,37 @@ there, except where the text says otherwise.
     spaces, one backtick) took 0.87 s, and four copies of it 17 to 24 s.
     2,000 `(` before a 40,000-byte string took 8 to 14 s. The first path
     is now looked for only by the calls that use it. The input now takes
-    0.007 s.
+    0.007 s. The engine alone, 1,000 and 2,000 `(` before 40,000
+    spaces in a string: 68 s and 133 s, now 0.017 s and 0.013 s. End to
+    end (release), 20,000 `(` before a 400,000-byte string: the baseline did
+    not finish in 60 s; the new binary takes 0.12 s.
 11. **Code: nested bare parentheses that hold a string** (pair probe):
     `("a" ("a" ("a" ...`. Each level copied all the strings of the level
     inside it: 2,000 levels took 2.3 to 8.9 s with the short fillers. The strings now move as one
     block that keeps the argument index and keyword of the place where the
     parenthesis closes, and the largest block stays in place, so a string
     moves a number of times that grows with the logarithm of the count.
-    TIMING_11
+    The engine alone (a copy of the first one in the tests, against the new
+    one): 1,000 and 2,000 levels took 12.7 s and 44.6 s, now 0.023 s and
+    0.010 s. End to end (release), 100,000 levels: the baseline did not
+    finish in 60 s; the new binary takes 0.23 s.
 12. **Code: paths that nested Neutral calls name** (review, while fixing
     finding 11): `(Path("a.csv") (Path("a.csv") ...` copied the waiting
     paths at each level in the same way. The longer list now stays in
-    place. TIMING_12
+    place. End to end (release): 30,000 and 120,000 levels took 2.14 s and
+    more than 60 s, now 0.11 s and 0.40 s.
 13. **Code: a long dotted call** (review): `call_name` built `a.a.a...a(`
-    by putting each part in front of the rest. TIMING_13 End to end
+    by putting each part in front of the rest. The engine alone: 10,000 and
+    20,000 parts took 0.19 s and 0.70 s, now 0.024 s and 0.082 s. End to end
     (release), 200,000 parts: the baseline took 46.6 s, the new binary
     0.99 s.
 14. **Code: `Path(...).open(` with no `)` after it** (review): the search
     for the mode string went from each such call to the next `)`, or to
     the end of the file. A table built once for a file now gives where
-    each search stops. TIMING_14
+    each search stops. End to end (release), `Path(x].open(` 20,000 and
+    80,000 times: 7.1 s and more than 60 s, now 0.29 s and 0.59 s. A string
+    after each call ends each search at once, so `Path("a.csv"].open(` was
+    never slow.
 
     For findings 10 to 14, a copy of the first engine stays in the tests.
     On 3,000 random token mixes, 4,000 random nested expressions (a third
@@ -360,4 +375,36 @@ VERIFICATION
 
 ## Not covered
 
-NOT_COVERED
+- **The regex engine is linear in the text, with a large factor.** A
+  search is a Pike VM: its time is the text length times the threads that
+  are alive, and a thread is an instruction of the program (at most
+  20,000). `find_all` stops after 16 passes of the program over the text.
+  A hostile `.sniff-rs.toml` pattern near the size cap over a large text
+  can still take a long time (the bound is 16 x text length x (program
+  size + 8) steps). A lazy DFA would remove the program-size factor. When
+  the budget stops a search, the matches after that point are not
+  reported.
+- **Deep nesting in code costs memory.** Each open bracket keeps a frame
+  until it closes. A code file of 1,000,000 `(` peaks at 243 MB (release;
+  the baseline: 189 MB, because its frames were smaller). The 2 MiB limit
+  of the code reader bounds this, but a depth cap would bound it better.
+  The time stays near linear: 0.37 s for 1,000,000 `(`.
+- **Inflation can still be about 1,000 times the file.** A PNG whose
+  header asks for a large picture can fill it from a small deflate
+  stream. The work stops at the last row now, but up to that row it is
+  bounded by the picture size and by about 1,032 bytes for each byte of
+  data, not by the file size alone.
+- **Timing is not a proof.** The time budget and the probes find slow
+  shapes that a run or a probe makes. A shape that none of them makes is
+  not covered. The machine of this phase ran other heavy programs (load
+  averages of 40 to 150 on 10 cores), so the times in this file vary by
+  up to five times between runs. Ratios are steadier, and the findings
+  rest on ratios and on the first version against the new one.
+- **The `.msg` sender.** Two real files have a sender with an `EX` address
+  only; `From` keeps the name only. 0x5D0A is not used (see above). A
+  message sent on behalf of another person keeps the order of the first
+  version: the sender first, then the represented sender. RFC 5322 puts
+  the represented person in `From` and the sender in `Sender`, which the
+  reader does not write.
+- **The scaling probes run by hand.** They are `#[ignore]` tests, because
+  their timing needs a quiet machine.

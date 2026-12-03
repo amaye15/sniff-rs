@@ -87,6 +87,25 @@ All notable changes to sniff-rs are documented here. Format follows
     take time that grew with the square of the text. A search now stops
     after 16 passes of the pattern over the text, and keeps the matches it
     found.
+  - A spreadsheet formula that holds `#[` made the graph loop for ever.
+  - Code with many open brackets before a long string, nested bare
+    parentheses that hold strings (`("a" ("a" ...`), nested `Path(...)`
+    calls, a long dotted call (`a.a.a...a(`), or many `Path(x].open(` with
+    no `)` after them took time that grew with the square of the input
+    (for example 46 s for 200,000 dotted parts, now 1 s). The results are
+    the same.
+  - A JPEG whose header asks for far more blocks than its data holds, or
+    that holds many empty scans, was decoded from zero bits to the end:
+    seconds to minutes for a file of a few KB. The image hash now stops
+    after a number of such blocks that grows with the data, and the
+    picture has no hash. A JPEG whose DC values overflow no longer panics
+    in a debug build.
+  - A PNG whose zlib stream goes on after the picture was inflated to the
+    end, up to about 1,000 bytes for each byte of the file. The image hash
+    now stops at the last row, and keeps the picture.
+  - A large identifier pattern made each search allocate buffers of the
+    size of the pattern, once for each match. A search of a text now
+    allocates them once.
 - Outlook `.msg`: a person whose display name is an email address, and who
   has no SMTP address in the file, keeps that address in `To`, `Cc`, `Bcc`
   and `From`. Before, the header held the address as a quoted name, and the
