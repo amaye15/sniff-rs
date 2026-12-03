@@ -495,7 +495,34 @@ impl ThreadList {
     /// Starts a new position: empty, nothing seen.
     fn begin(&mut self) {
         self.items.clear();
+        if self.epoch == u32::MAX {
+            // The lists live for a whole `find_all`, which can start more
+            // positions than a `u32` counts.
+            self.seen.iter_mut().for_each(|s| *s = 0);
+            self.epoch = 0;
+        }
         self.epoch += 1;
+    }
+}
+
+/// The buffers of a search. `find_all` makes them once and keeps them for
+/// every search it starts: making the two lists for each search cost the
+/// length of the program, once for each match, and that work was outside
+/// the step budget (a pattern of 257 characters took 2 to 6 s on 3,000
+/// characters in a debug build).
+struct Buffers {
+    clist: ThreadList,
+    nlist: ThreadList,
+    stack: Vec<usize>,
+}
+
+impl Buffers {
+    fn new(n: usize) -> Buffers {
+        Buffers {
+            clist: ThreadList::new(n),
+            nlist: ThreadList::new(n),
+            stack: Vec::new(),
+        }
     }
 }
 
@@ -547,16 +574,19 @@ impl Regex {
 
     /// Adds the threads reachable from `pc` without consuming input,
     /// in priority order.
+    #[allow(clippy::too_many_arguments)]
     fn add_thread(
         &self,
         tl: &mut ThreadList,
+        stack: &mut Vec<usize>,
         pc: usize,
         start: usize,
         text: &str,
         pos: usize,
         budget: &mut usize,
     ) {
-        let mut stack = vec![pc];
+        stack.clear();
+        stack.push(pc);
         while let Some(pc) = stack.pop() {
             *budget = budget.saturating_sub(1);
             if tl.seen[pc] == tl.epoch {
@@ -584,10 +614,19 @@ impl Regex {
     /// The leftmost-first match starting at or after byte `from`. Each
     /// thread that is looked at costs one step of `budget`; when the budget
     /// is gone the search ends with no match.
-    fn find_at(&self, text: &str, from: usize, budget: &mut usize) -> Option<(usize, usize)> {
-        let n = self.prog.len();
-        let mut clist = ThreadList::new(n);
-        let mut nlist = ThreadList::new(n);
+    fn find_at(
+        &self,
+        text: &str,
+        from: usize,
+        budget: &mut usize,
+        bufs: &mut Buffers,
+    ) -> Option<(usize, usize)> {
+        let Buffers {
+            clist,
+            nlist,
+            stack,
+        } = bufs;
+        let (mut clist, mut nlist) = (clist, nlist);
         clist.begin();
         let mut matched: Option<(usize, usize)> = None;
         let mut pos = from;
@@ -596,7 +635,7 @@ impl Regex {
                 return None;
             }
             if matched.is_none() {
-                self.add_thread(&mut clist, 0, pos, text, pos, budget);
+                self.add_thread(clist, stack, 0, pos, text, pos, budget);
             }
             if clist.items.is_empty() {
                 // Nothing alive here (an assertion failed, say): a match
@@ -632,7 +671,7 @@ impl Regex {
                     _ => false,
                 };
                 if advance {
-                    self.add_thread(&mut nlist, pc + 1, start, text, pos + width, budget);
+                    self.add_thread(nlist, stack, pc + 1, start, text, pos + width, budget);
                 }
             }
             std::mem::swap(&mut clist, &mut nlist);
@@ -648,7 +687,8 @@ impl Regex {
     /// finds nothing useful: empty matches are skipped).
     pub(crate) fn matches_empty(&self) -> bool {
         let mut unlimited = usize::MAX;
-        self.find_at("", 0, &mut unlimited).is_some()
+        let mut bufs = Buffers::new(self.prog.len());
+        self.find_at("", 0, &mut unlimited, &mut bufs).is_some()
     }
 
     /// Every non-overlapping, non-empty match, leftmost-first, as byte
@@ -667,8 +707,9 @@ impl Regex {
         let mut budget = (text.len() + 1)
             .saturating_mul(self.prog.len() + 8)
             .saturating_mul(16);
+        let mut bufs = Buffers::new(self.prog.len());
         while from <= text.len() {
-            let Some((s, e)) = self.find_at(text, from, &mut budget) else {
+            let Some((s, e)) = self.find_at(text, from, &mut budget, &mut bufs) else {
                 break;
             };
             if e > s {
@@ -683,5 +724,59 @@ impl Regex {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::*;
+
+    /// A thread list lives for a whole `find_all`, so its position counter
+    /// can reach the top of `u32`. It then clears what it has seen and
+    /// counts again from 1 (an overflow was a panic in a debug build).
+    #[test]
+    fn a_thread_list_counts_again_when_its_counter_is_full() {
+        let mut tl = ThreadList::new(3);
+        tl.epoch = u32::MAX - 1;
+        tl.seen = vec![u32::MAX - 1, u32::MAX, 7];
+        tl.begin();
+        assert_eq!(tl.epoch, u32::MAX);
+        tl.begin();
+        assert_eq!(tl.epoch, 1);
+        assert_eq!(tl.seen, [0, 0, 0]);
+    }
+
+    /// The buffers of one `find_all` serve every search in it: the results
+    /// are those of a new set of buffers for each search.
+    #[test]
+    fn reused_buffers_give_the_same_matches() {
+        for (pattern, text) in [
+            ("a*b|a", "aab a aaab"),
+            (r"\b\w+@\w+\.com\b", "x jo@ex.com, al@ab.com y"),
+            ("(?i)inv-\\d+", "INV-1 inv-22 Inv-333"),
+            ("x{2,3}?", "xxxxxxx"),
+            ("", "abc"),
+        ] {
+            let re = Regex::new(pattern).unwrap();
+            let mut fresh = Vec::new();
+            let mut from = 0;
+            let mut budget = usize::MAX;
+            while from <= text.len() {
+                let mut bufs = Buffers::new(re.prog.len());
+                let Some((s, e)) = re.find_at(text, from, &mut budget, &mut bufs) else {
+                    break;
+                };
+                if e > s {
+                    fresh.push((s, e));
+                    from = e;
+                } else {
+                    match text[s..].chars().next() {
+                        Some(c) => from = s + c.len_utf8(),
+                        None => break,
+                    }
+                }
+            }
+            assert_eq!(re.find_all(text), fresh, "{pattern}");
+        }
     }
 }
