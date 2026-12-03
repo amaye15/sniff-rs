@@ -6,6 +6,27 @@ All notable changes to sniff-rs are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- `sniff-rs mcp [INPUT]`: a read-only Model Context Protocol server on
+  standard input and output, so that an AI assistant (Claude Code, Cursor,
+  Codex, Gemini CLI and others) can query the knowledge graph. Its tools
+  are `search`, `explain`, `neighbors`, `path`, `subgraph`,
+  `communities`, `rank` and `report`, and, over a folder, `profile_file`
+  and `rebuild`. Each result holds the Markdown of the CLI command of the
+  same name, and from MCP 2025-06-18 on also the command's
+  `--output-format json` document as structured content. `INPUT` is a
+  folder (graphed in memory on a background thread, so the server answers
+  at once) or a `graph.json` (read again when it changes); the default is
+  the current folder. The server speaks MCP 2024-11-05, 2025-03-26,
+  2025-06-18 and 2025-11-25 (with the `initialize` handshake) and
+  2026-07-28 (with `server/discover` and the revision in each request).
+  It is hand-rolled on the crate's own JSON code, with no new dependency.
+  `profile_file` refuses a path that leads out of the folder, symlinks
+  included. The README section "Use it from an AI assistant (MCP)" has the
+  registration for each assistant. `--help`, the usage text and the shell
+  completions name the new command. The output of every other command is
+  unchanged.
+
 ### Changed
 - The Homebrew formula is published by `.github/workflows/homebrew.yml`,
   which the release workflow calls and which can also run by hand for an

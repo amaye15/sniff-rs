@@ -32,7 +32,8 @@ Writes Markdown, rich JSON, JSON-Schema, or a runnable SQL script; nested
 data (arrays of objects, maps) becomes child tables keyed to the parent row.
 `sniff-rs diff` compares two dictionaries (or two raw files) and flags
 schema drift. `sniff-rs graph` builds a knowledge graph across every file
-in a folder.
+in a folder, and `sniff-rs mcp` lets an AI assistant query it
+([MCP](#use-it-from-an-ai-assistant-mcp)).
 
 Zero runtime dependencies: every reader is hand-rolled pure `std`.
 
@@ -136,6 +137,73 @@ A table-level input (one database with 10,000 tables) answers `explain`,
 `path` and `rank` in 1.5 s. A column name held by more than 512 tables is
 a convention, not a join: it pairs only with the table that owns it, and
 a note says so.
+
+## Use it from an AI assistant (MCP)
+
+`sniff-rs mcp` is a Model Context Protocol server on standard input and
+output. An AI assistant starts it and asks the knowledge graph questions
+through its tools. The server only reads: no tool changes a file.
+
+```bash
+sniff-rs mcp                  # serve the current folder, graphed in memory
+sniff-rs mcp ./data.graph     # serve a graph that `sniff-rs graph` wrote
+```
+
+| Tool | What it returns |
+|---|---|
+| `search` | the nodes that match some words (BM25) |
+| `explain` | everything known about one node |
+| `neighbors` | the nodes within `depth` links of one node |
+| `path` | the shortest routes between two nodes |
+| `subgraph` | a piece of the graph, as a `graph.json` object |
+| `communities` | the communities, and how well they split |
+| `rank` | the most connected or the most important nodes |
+| `report` | the `GRAPH_REPORT.md` overview |
+| `profile_file` | the data dictionary of one file in the folder (folder input only) |
+| `rebuild` | the folder graphed again, after files change (folder input only) |
+
+Each result holds the Markdown that the CLI command of the same name
+prints. A client of MCP 2025-06-18 or later also gets the command's
+`--output-format json` document as structured content (`report` and
+`rebuild` are text only). The graph tools take `relation`, `confidence`
+and `min_score`, which replace the `--relation`, `--confidence` and
+`--min-score` that the server was started with. A `graph.json` is read
+again when it changes. The server speaks MCP 2024-11-05, 2025-03-26,
+2025-06-18, 2025-11-25 and 2026-07-28.
+
+**Register it.** Each command below starts `sniff-rs mcp` in the folder
+where the assistant runs. To serve another folder, add its path after
+`mcp` (for example `"args": ["mcp", "/path/to/data"]`).
+
+- Claude Code: `claude mcp add sniff-rs -- sniff-rs mcp`. Add
+  `--scope project` to write it to `.mcp.json` for everyone on the
+  project.
+- Cursor: put this in `.cursor/mcp.json` in the project, or in
+  `~/.cursor/mcp.json` for every project:
+
+  ```json
+  {"mcpServers": {"sniff-rs": {"command": "sniff-rs", "args": ["mcp"]}}}
+  ```
+
+- Codex: `codex mcp add sniff-rs -- sniff-rs mcp`, or put this in
+  `~/.codex/config.toml` (or `.codex/config.toml` in a trusted project):
+
+  ```toml
+  [mcp_servers.sniff-rs]
+  command = "sniff-rs"
+  args = ["mcp"]
+  ```
+
+- Gemini CLI: `gemini mcp add sniff-rs sniff-rs mcp`, or put this in
+  `.gemini/settings.json` in the project (or `~/.gemini/settings.json`):
+
+  ```json
+  {"mcpServers": {"sniff-rs": {"command": "sniff-rs", "args": ["mcp"]}}}
+  ```
+
+What a tool returns goes to the assistant's model. Serve only a folder
+whose contents you would show it. `sniff-rs mcp --help` lists every
+option.
 
 ## Install
 
