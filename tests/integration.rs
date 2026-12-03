@@ -20504,6 +20504,41 @@ fn graph_reads_eml_and_msg_messages_as_mail() {
     }
 }
 
+/// The people of this Outlook message have no SMTP address in the file. A
+/// recipient whose display name is an address keeps that address; a person
+/// with only a name keeps the name (docs/history/34-graph-parser-fuzzing.md).
+#[cfg(all(feature = "mbox", feature = "xlsx"))]
+#[test]
+fn msg_display_name_that_is_an_address_is_the_address() {
+    let doc = run_json("edge_msg_name_is_address.msg", &[]);
+    let cols = table(&doc, "edge_msg_name_is_address");
+    let first = |name: &str| {
+        column(cols, name)["sample_values"][0]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(first("To"), "reader@example.org, \"Pat Lee\"");
+    assert_eq!(first("Cc"), "copy@example.org");
+    // The sender has an Exchange address only, so the name stands alone.
+    assert_eq!(first("From"), "\"Old Sender\"");
+}
+
+/// A directory entry whose name length is over 64 bytes, found by the fuzz
+/// run of phase 0c. The first version panicked on it.
+#[cfg(all(feature = "mbox", feature = "xlsx"))]
+#[test]
+fn malformed_msg_directory_name_length_does_not_panic() {
+    let path = fixture("malformed_msg_directory_name_length.msg");
+    let output = Command::new(bin())
+        .args([path.to_str().unwrap(), "-"])
+        .output()
+        .expect("failed to run binary");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(101), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
 fn git_available() -> bool {
     std::process::Command::new("git")
         .arg("--version")

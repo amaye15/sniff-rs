@@ -4323,7 +4323,10 @@ mod cfb_hostile_tests {
         file.extend(sector(&[(0, 0xFFFF_FFFD), (1, 1)], size));
         // Sector 1 is the directory.
         file.extend(vec![0u8; size]);
-        let err = open_bytes("loop", &file).err().expect("an error").to_string();
+        let err = open_bytes("loop", &file)
+            .err()
+            .expect("an error")
+            .to_string();
         assert!(err.contains("does not terminate"), "{err}");
     }
 
@@ -4337,7 +4340,10 @@ mod cfb_hostile_tests {
         file.extend(sector(&[(0, 0xFFFF_FFFD), (1, 0xFFFF_FFFC), (2, END)], 512));
         file.extend(sector(&[(127, 1)], 512));
         file.extend(vec![0u8; 512]);
-        let err = open_bytes("difat", &file).err().expect("an error").to_string();
+        let err = open_bytes("difat", &file)
+            .err()
+            .expect("an error")
+            .to_string();
         assert!(err.contains("DIFAT"), "{err}");
     }
 
@@ -4348,7 +4354,10 @@ mod cfb_hostile_tests {
         let mut file = header(9, 1, &[0, 0], END, 0);
         file.extend(sector(&[(0, 0xFFFF_FFFD), (1, END)], 512));
         file.extend(vec![0u8; 512]);
-        let err = open_bytes("twice", &file).err().expect("an error").to_string();
+        let err = open_bytes("twice", &file)
+            .err()
+            .expect("an error")
+            .to_string();
         assert!(err.contains("listed twice"), "{err}");
     }
 
@@ -4408,8 +4417,11 @@ mod msg_tests {
             Some("jane@example.org")
         );
         assert_eq!(
-            msg_mailbox(Some("Jane Smith"), Some("/o=Org/ou=Group/cn=Recipients/cn=jane"))
-                .as_deref(),
+            msg_mailbox(
+                Some("Jane Smith"),
+                Some("/o=Org/ou=Group/cn=Recipients/cn=jane")
+            )
+            .as_deref(),
             Some("\"Jane Smith\"")
         );
         assert_eq!(msg_mailbox(None, Some("/o=Org/cn=jane")), None);
@@ -4442,7 +4454,10 @@ mod msg_tests {
             msg_embedded_address("\"Accounts Testing\" <accounts@example.org>"),
             Some("accounts@example.org")
         );
-        assert_eq!(msg_embedded_address(" a@example.org "), Some("a@example.org"));
+        assert_eq!(
+            msg_embedded_address(" a@example.org "),
+            Some("a@example.org")
+        );
         assert_eq!(msg_embedded_address("Accounts Testing"), None);
         assert_eq!(msg_embedded_address("> a@example.org <"), None);
         assert_eq!(msg_embedded_address("<>"), None);

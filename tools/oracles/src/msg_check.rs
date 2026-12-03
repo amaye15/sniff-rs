@@ -139,6 +139,35 @@ fn recipients(path: &Path) -> Result<Vec<Recipient>, String> {
     Ok(out)
 }
 
+/// The lower-case addresses that the root of the file holds for the sender
+/// and for the person the message is sent for: the SMTP addresses
+/// (0x5D01, 0x5D02), the plain addresses (0x0C1F, 0x0065) and the display
+/// names (0x0C1A, 0x0042), each one only when it is an address.
+fn sender_addresses(path: &Path) -> Result<BTreeSet<String>, String> {
+    let mut cf = cfb::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = BTreeSet::new();
+    for pid in [0x5D01, 0x0C1F, 0x0C1A, 0x5D02, 0x0065, 0x0042] {
+        let value = string_property(&mut cf, "", pid).trim().to_lowercase();
+        let at = value.find('@');
+        if at.is_some_and(|i| i > 0 && i + 1 < value.len()) && !value.contains(char::is_whitespace)
+        {
+            out.insert(value);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the `From` addresses of sniff-rs agree with the addresses that
+/// the file holds for the sender: none when the file holds none, else one
+/// of them.
+fn from_agrees(held: &BTreeSet<String>, from: &BTreeSet<String>) -> bool {
+    if held.is_empty() {
+        from.is_empty()
+    } else {
+        from.len() == 1 && from.is_subset(held)
+    }
+}
+
 /// The message body, from the ANSI stream, for a file whose body `msg_parser`
 /// does not read.
 fn ansi_body(path: &Path) -> String {
@@ -207,6 +236,16 @@ fn problems(bin: &str, path: &Path, broken: bool) -> Result<(Vec<String>, Vec<St
                 "msg_parser {kind} {parsed:?} differs from the table {want:?}"
             ));
         }
+    }
+    // The sender. The file can hold an address for the sender (0x5D01, 0x0C1F)
+    // and for the person the message is sent for (0x5D02, 0x0065), and a
+    // display name (0x0C1A, 0x0042) can itself be an address. The `From`
+    // address of sniff-rs must be one of these, and `From` must have an
+    // address when the file holds one.
+    let held = sender_addresses(path)?;
+    let from = addresses(get("From").as_deref());
+    if !from_agrees(&held, &from) {
+        out.push(format!("from: file {held:?} vs sniff-rs {from:?}"));
     }
     // The date: the transport header, or the time that the client submitted
     // the message.
@@ -328,6 +367,39 @@ mod tests {
         let b = epoch("2024-03-05T11:00:00+01:00").unwrap();
         assert_eq!(a, b);
         assert_eq!(epoch("not a date"), None);
+    }
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The sender check fails when sniff-rs loses an address that the file
+    /// holds, gives one that the file does not hold, or gives one where
+    /// the file holds none.
+    #[test]
+    fn the_from_check_can_fail() {
+        let held = set(&["a@x.org", "b@x.org"]);
+        assert!(from_agrees(&held, &set(&["b@x.org"])));
+        assert!(!from_agrees(&held, &set(&[])));
+        assert!(!from_agrees(&held, &set(&["c@x.org"])));
+        assert!(!from_agrees(&held, &set(&["a@x.org", "b@x.org"])));
+        assert!(from_agrees(&set(&[]), &set(&[])));
+        assert!(!from_agrees(&set(&[]), &set(&["a@x.org"])));
+    }
+
+    /// The sender addresses of the committed files: an SMTP address, an
+    /// Exchange address only (none), and a Unicode name.
+    #[test]
+    fn the_sender_addresses_of_the_committed_files() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        let read = |name: &str| sender_addresses(&dir.join(name)).unwrap();
+        assert_eq!(
+            read("edge_msg_basic.msg"),
+            set(&["jane.smith@acme-corp.com"])
+        );
+        assert_eq!(read("edge_msg_ansi_exchange.msg"), set(&[]));
+        assert_eq!(read("edge_msg_name_is_address.msg"), set(&[]));
+        assert_eq!(read("edge_msg_unicode.msg"), set(&["jmuller@uni.edu.au"]));
     }
 
     /// The committed `.msg` files are read by `msg_parser` to what the
