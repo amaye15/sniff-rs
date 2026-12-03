@@ -86,8 +86,12 @@ Pitfalls:
     `completions` holds the shell completions.
   - **Unit tests:** `tests.rs` and `*_tests.rs`. Many modules also keep a
     `#[cfg(test)] mod tests` block inside their own file.
+  - **Fuzz harness:** `fuzz_tests.rs` mutates seed inputs for each
+    graph-era parser in a debug build. `SNIFF_FUZZ_ITERS`,
+    `SNIFF_FUZZ_SEED`, `SNIFF_FUZZ_REPLAY` and the other variables in
+    `docs/history/34-graph-parser-fuzzing.md` control a run.
 - `tests/integration.rs` runs the compiled binary against
-  `tests/fixtures/` (745 entries).
+  `tests/fixtures/` (749 entries).
 - `tools/` holds standalone Rust crates that are not part of the sniff-rs
   build, each with its own `Cargo.toml` and `[workspace]`:
   - `tools/xtask` holds the verification helpers `compare`, `sweep` and
@@ -256,3 +260,4 @@ The full list is in `docs/history/32-known-limitations-roadmap.md`.
 | `31-connect-everything-roadmap.md` | Graph phases 1-10 |
 | `32-known-limitations-roadmap.md` | Full known-limitations list |
 | `33-no-python.md` | Replacing every Python script with Rust (phase 0d) |
+| `34-graph-parser-fuzzing.md` | The fuzz harness of the graph-era parsers, findings and fixes (phase 0c) |

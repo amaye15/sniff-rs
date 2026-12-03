@@ -94,3 +94,15 @@ anywhere, and every tool and oracle is Rust. Then read your spec.
   `.vcf` file that starts with `##fileformat=VCF` (or an extensionless
   file that does) is detected by content. `--list-formats` understates
   this. The README table already says it correctly. (Found in 0b.)
+- Deep nesting in the code reader: 1,000,000 open `(` use 243 MB at peak
+  (189 MB before 0c). The memory is linear in the input, but large.
+  Decide whether the code reader caps its nesting depth. (Found in 0c.)
+- `regex_lite` worst case: a hostile pattern in `.sniff-rs.toml` still
+  costs text length × program size, with programs up to 20,000
+  instructions. The user writes that file, so this is not urgent.
+  (Found in 0c.)
+- The default fuzz suite runs with a 2 s time budget for each call in
+  CI's debug build. Watch for timing failures on slow runners. (Found in
+  0c.)
+- `actions/checkout@v4` runs on Node.js 20, which GitHub deprecated.
+  Move the workflows to a version that uses Node.js 24. (Found in 0c.)
