@@ -17,10 +17,11 @@ one earlier fix (finding 21).
 
 - `src/fuzz_tests.rs` is a new test module (`#[cfg(test)]`). It holds the
   fuzz harness, 43 fuzz tests (45 targets: one test fuzzes three archive
-  formats), 2 tests of the harness, and 6 timing probes that run by hand.
+  formats), 2 tests of the harness, 2 regression tests of the EPUB reader,
+  and 6 timing probes that run by hand.
 - The fixes are in `code_facts`, `regex_lite`, `knowledge_graph`
-  (`formula_sheets`, the image hash, the EPUB reader) and the compound-file reader of
-  `xlsx_support`. Each fix has a regression test with the input that
+  (`formula_sheets`, the image hash, the EPUB reader) and the compound-file
+  reader of `xlsx_support`. Each fix has a regression test with the input that
   failed. Each regression test fails on the code before the fix (see
   "Findings and fixes").
 - The `.msg` reader gets three small changes, and `msg-check` (an oracle)
@@ -86,9 +87,9 @@ time. One of those inputs showed a real problem (finding 10). The others
 took 0.14 to 1.9 s when they ran alone (`SNIFF_FUZZ_REPLAY`).
 
 The time budget finds a slow input, but it cannot tell a slow parser from
-a busy machine. So each slow input was also replayed alone, and at four
-times its size or at half its size. Linear code takes about four times (or
-half) as long.
+a busy machine. So each slow input was also replayed alone, and where that
+gives a valid input of the same kind, at twice or four times its size.
+Linear code takes about twice or four times as long.
 
 ### The timing probes
 
@@ -118,8 +119,9 @@ cargo +nightly test --lib scaling_probe -- --ignored --nocapture --test-threads=
 ## Targets
 
 Every target ran 20,000 mutated inputs plus its seeds in one debug build
-(overflow checks on), on the final code: 43 targets in one process with 6
+(overflow checks on), with 1 MiB inputs: 43 targets in one process with 6
 threads (2,309 s), and the two config targets in a second process. The
+product code of that run is the final code except the fix of finding 20. The
 six targets that read an EPUB or a whole archive ran again after
 finding 20, with 4 threads: no failure, and the slowest call took 1.84 s.
 No input panicked, and no run crashed or hung. 14 targets had a call over
@@ -185,9 +187,11 @@ The column "Alone" is the time of the slow input in three runs alone
 
 "Harness" means a fuzz target found it, "probe" a timing probe, and
 "review" a reading of the code while a nearby finding was fixed. Times are
-for a debug build unless the text says "release". Each regression test
-was run on the code before the fix (or on the baseline binary) and failed
-there, except where the text says otherwise.
+for a debug build unless the text says "release". For findings 10 to 21,
+each regression test was run on the code before the fix (or the input on
+the baseline binary) and failed there, except where the text says
+otherwise. For findings 1 to 9, the end-to-end numbers come from the
+baseline binary, and the rest from the record of the first executor.
 
 ### Found and fixed by the first executor
 
@@ -240,7 +244,7 @@ there, except where the text says otherwise.
 9. **Regex: `a*b|a` over a long run of `a`** (the probe
    `scaling_probe_regex_matches_many` holds this pattern): each search read the
    rest of the text, so `find_all` took time that grew with the square of
-   the text (10,000 `a`: 38 s). `find_all` now has a budget of 16 passes of
+   the text (the record of the first executor: 10,000 `a` took 38 s). `find_all` now has a budget of 16 passes of
    the program over the text, and keeps the matches it found when the
    budget is gone. Test:
    `a_pattern_that_keeps_a_thread_alive_does_not_make_find_all_quadratic`.
@@ -304,7 +308,8 @@ there, except where the text says otherwise.
     skipped. Test: `an_error_name_before_a_bracket_ends` (the 25 bytes of
     that input).
 16. **JPEG image hash: blocks decoded after the data ran out** (harness,
-    `image_hash_jpeg`; the same file made `image_meta_jpeg` slow). After the
+    `image_hash_jpeg`; `image_meta_jpeg` found the same cause with another
+    file of 21,401 bytes, 2.1 to 3.6 s). After the
     data of a scan ends, the decoder reads zero bits, as libjpeg does for a
     cut file. A 12,027-byte file whose header says 65,535 pixels wide
     decoded about 220,000 blocks so: 4.6 to 8.1 s. The header can ask for
@@ -455,7 +460,39 @@ address only. Its profile is `To: reader@example.org, "Pat Lee"`,
 
 ## Verification
 
-VERIFICATION
+- **Baseline.** `main` at 009fffb, built with `cargo +nightly build
+  --release` in a separate worktree, and the binary copied out.
+- **Fuzz runs.** All 45 targets at 20,000 inputs in a debug build (see
+  "Targets"): no panic, no crash, no hang. The default suite (300 inputs)
+  passed twice in a full parallel run.
+- **End to end, baseline against new (release, 60 s limit).** The inputs
+  of findings 5, 6, 7, 8, 10, 11, 12, 13 and 14: the baseline did not
+  finish in 60 s on eight of them and took 46.6 s on the ninth; the new
+  binary takes 0.12 to 0.99 s. The exact numbers are in each finding.
+- **Equivalence.** The new call engine against a copy of the first one
+  (findings 10 to 14), the new `unescape` and `dbt_pass` against the first
+  versions (findings 5, 7, 21), and reused regex buffers against new ones
+  (finding 19). The committed regex vectors, checked against the `regex`
+  crate, still pass.
+- **Oracles.**
+  - `msg-check`: the four committed `.msg` files and the eight real files
+    of the `msg_parser` crate agree (`4 files, 0 differ`, `8 files, 0
+    differ`), with the new sender comparison. `--break`: `1 differ`, exit
+    status 1. With the baseline binary: `edge_msg_name_is_address.msg`
+    differs. With the recipient filter of 0d-3: the three real files
+    differ, as 0d-3 reported.
+  - `images-check` (the image hash decoders): 150 of 150 PNG planes exact,
+    135 of 135 JPEG block-mean planes within 2 levels (worst 0.75; 15
+    corrupt encoder files left out, as in 0d-3), 96 of 96 copies hashed,
+    254 `looks_like` links, all between copies. `--break`: 2 problems.
+  - `formula-refs-check`: `ok (60 workbooks, 1034 formula cells, 1157 sheet
+    references)`. `--break`: `1 workbook(s) differ`.
+  - The `tools/oracles` crate: `fmt`, `clippy` with no warning, and 84
+    tests pass.
+- **Builds and tests.** TESTS_LINE
+- **`xtask compare`** against the baseline: COMPARE_LINE
+- **`xtask sweep`**: SWEEP_LINE
+- **`xtask features`**: FEATURES_LINE
 
 ## Not covered
 
