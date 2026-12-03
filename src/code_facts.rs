@@ -3176,10 +3176,13 @@ mod fuzz_regressions {
     }
 
     /// Nested bare parentheses that each hold a string, a long string
-    /// inside many open parentheses, nested calls, a long dotted call, and
-    /// a run of `Path(].open(` with no `)`: each took time that grew with
-    /// the square of its size (found by `fuzz_tests`: `code_rust`, and by
-    /// the pair probe).
+    /// inside many open parentheses, nested Neutral calls, a long dotted
+    /// call, and a run of `Path(x].open(` with no string and no `)` after
+    /// it: each took time that grew with the square of its size (found by
+    /// `fuzz_tests`: `code_rust`, by the pair probe, and by review). Nested
+    /// plain calls (`f("a.csv", `) are timed too.
+    /// A string after each call (`Path("a.csv"].open(`) ends each search for
+    /// the mode at once, so that shape was never slow.
     #[test]
     fn deep_frames_and_long_chains_take_linear_time() {
         let long = " ".repeat(200_000);
@@ -3210,7 +3213,7 @@ mod fuzz_regressions {
             ),
             (
                 "chained open",
-                format!("x = {}\n", "Path(\"a.csv\"].open(".repeat(30_000)),
+                format!("x = {}\n", "Path(x].open(".repeat(30_000)),
             ),
         ];
         for (what, src) in &cases {

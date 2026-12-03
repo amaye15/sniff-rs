@@ -291,6 +291,7 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
     let total = seeds.len() + iters;
     let trace = std::env::var_os("SNIFF_FUZZ_TRACE").is_some();
     let started = Instant::now();
+    let mut slowest = Duration::ZERO;
     for i in 0..total {
         let (input, seed, source, mutations) = if i < seeds.len() {
             (seeds[i].clone(), 0, i, vec!["no mutation".to_string()])
@@ -329,6 +330,7 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
             let _ = catch_unwind(AssertUnwindSafe(|| run(&input)));
             took = took.min(again.elapsed());
         }
+        slowest = slowest.max(took);
         let (kind, detail) = match result {
             Err(p) => ("panic".to_string(), panic_text(&*p)),
             Ok(()) if took > TIME_BUDGET => (
@@ -359,9 +361,10 @@ pub(crate) fn fuzz<F: Fn(&[u8])>(
     }
     if found.is_empty() {
         eprintln!(
-            "fuzz target {name}: {total} inputs ({} seeds, {iters} mutated), no failure, {:.1} s",
+            "fuzz target {name}: {total} inputs ({} seeds, {iters} mutated), no failure, {:.1} s, slowest call {:.2} s",
             seeds.len(),
-            started.elapsed().as_secs_f64()
+            started.elapsed().as_secs_f64(),
+            slowest.as_secs_f64()
         );
         return;
     }
@@ -1180,6 +1183,110 @@ fn fuzz_epub_container() {
         "META-INF/container.xml",
         &[],
     );
+}
+
+/// A stored EPUB with the package `opf` and the chapters `chapters`.
+#[cfg(any(feature = "xlsx", feature = "npy"))]
+fn epub_with(opf: &str, chapters: &[(&str, String)]) -> Vec<u8> {
+    let mut entries = vec![
+        entry("mimetype", "application/epub+zip"),
+        entry(
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+        ),
+        entry("OEBPS/content.opf", opf),
+    ];
+    for (name, text) in chapters {
+        entries.push(entry(&format!("OEBPS/{name}"), text));
+    }
+    stored_zip(&entries)
+}
+
+/// A spine that names one chapter many times read and kept the chapter
+/// each time. The input that the fuzz target `epub_package` found (input
+/// seed 10594067974401670367, 318,149 bytes) names `section0001` in 1,035
+/// spine entries. A valid spine names an item once (EPUBCheck OPF-034), so
+/// the reader now reads each chapter once, at its first place.
+#[cfg(any(feature = "xlsx", feature = "npy"))]
+#[test]
+fn an_epub_spine_that_repeats_a_chapter_reads_it_once() {
+    let item = |id: &str| {
+        format!(r#"<item id="{id}" href="{id}.xhtml" media-type="application/xhtml+xml"/>"#)
+    };
+    let opf = |refs: &[&str]| {
+        let spine: String = refs
+            .iter()
+            .map(|r| format!(r#"<itemref idref="{r}"/>"#))
+            .collect();
+        format!(
+            "<package><manifest>{}{}</manifest><spine>{spine}</spine></package>",
+            item("c1"),
+            item("c2")
+        )
+    };
+    let chapters = [
+        (
+            "c1.xhtml",
+            "<html><body><p>Alpha beta</p><p>Gamma</p></body></html>".to_string(),
+        ),
+        (
+            "c2.xhtml",
+            "<html><body><p>Delta</p></body></html>".to_string(),
+        ),
+    ];
+    let scratch = Scratch::new("epub-repeat");
+    let once = scratch.file("once.epub", &epub_with(&opf(&["c1", "c2"]), &chapters));
+    let again = scratch.file(
+        "again.epub",
+        &epub_with(&opf(&["c1", "c2", "c1", "c2"]), &chapters),
+    );
+    let lines = crate::graph_document_text(&once).expect("text");
+    assert_eq!(lines, ["Alpha beta", "Gamma", "Delta"]);
+    assert_eq!(crate::graph_document_text(&again).expect("text"), lines);
+    // One chapter of 200 KB named 2,000 times: 400 MB of reading before.
+    let big = format!(
+        "<html><body>{}</body></html>",
+        "<p>word word word</p>".repeat(10_000)
+    );
+    let many = vec!["c1"; 2000];
+    let path = scratch.file(
+        "many.epub",
+        &epub_with(&opf(&many), &[("c1.xhtml", big), chapters[1].clone()]),
+    );
+    let start = Instant::now();
+    let lines = crate::graph_document_text(&path).expect("text");
+    let took = start.elapsed();
+    assert_eq!(lines.len(), 10_000);
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// 40,000 manifest items and a spine of 40,000 entries: the reader looked
+/// for each entry in the whole manifest (found while fixing the test
+/// above). The first item of each id is now kept in a map.
+#[cfg(any(feature = "xlsx", feature = "npy"))]
+#[test]
+fn a_long_epub_manifest_is_read_in_linear_time() {
+    let n = 40_000;
+    let mut opf = String::from("<package><manifest>");
+    for i in 0..n {
+        opf.push_str(&format!(
+            r#"<item id="i{i}" href="missing{i}.xhtml" media-type="application/xhtml+xml"/>"#
+        ));
+    }
+    opf.push_str(r#"<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>"#);
+    opf.push_str("</manifest><spine>");
+    for i in (0..n).rev() {
+        opf.push_str(&format!(r#"<itemref idref="i{i}"/>"#));
+    }
+    opf.push_str(r#"<itemref idref="c1"/></spine></package>"#);
+    let chapter = "<html><body><p>Only this</p></body></html>".to_string();
+    let scratch = Scratch::new("epub-manifest");
+    let path = scratch.file("long.epub", &epub_with(&opf, &[("c1.xhtml", chapter)]));
+    let start = Instant::now();
+    let lines = crate::graph_document_text(&path).expect("text");
+    let took = start.elapsed();
+    assert_eq!(lines, ["Only this"]);
+    assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
 #[test]

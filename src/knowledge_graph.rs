@@ -4794,11 +4794,24 @@ mod doc_text {
                 spine.push(idref);
             }
         }
+        // The first manifest item of each id. A search of the manifest for
+        // each spine entry took time that grew with the product of the two
+        // lists.
+        let mut first: BTreeMap<&str, usize> = BTreeMap::new();
+        for (i, m) in manifest.iter().enumerate() {
+            first.entry(m.0.as_str()).or_insert(i);
+        }
+        // Each chapter once, at its first place. A valid spine names an
+        // item once (EPUBCheck reports a repeat as OPF-034), and a spine
+        // that named one large chapter thousands of times read and kept it
+        // each time: work and memory that grew with the product of the two.
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut names: Vec<String> = spine
             .iter()
-            .filter_map(|id| manifest.iter().find(|m| &m.0 == id))
+            .filter_map(|id| first.get(id.as_str()).map(|&i| &manifest[i]))
             .filter(|m| m.2.contains("html") || m.2.is_empty())
             .map(|m| join(&m.1))
+            .filter(|n| seen.insert(n.clone()))
             .collect();
         if names.is_empty() {
             names = zip
