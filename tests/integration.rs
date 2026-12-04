@@ -21965,3 +21965,598 @@ fn mcp_the_modern_revision_names_itself_in_each_request() {
     assert_eq!(reply["error"]["data"]["requested"], "2099-01-01");
     assert!(server.finish().success());
 }
+
+// ---------------------------------------------------------------------------
+// sniff-rs agent: init, install, print (docs/history/36-agent-files.md)
+// ---------------------------------------------------------------------------
+
+/// A scratch home, project and PATH for `sniff-rs agent`. Every run clears
+/// the environment and sets only HOME, USERPROFILE and PATH (and what a
+/// test adds), so no run can reach the real home directory, the real
+/// configuration of an assistant, or a real `claude` program.
+struct AgentEnv {
+    root: TempDir,
+}
+
+impl AgentEnv {
+    fn new() -> AgentEnv {
+        let root = TempDir::new();
+        for d in ["home", "project", "bin"] {
+            std::fs::create_dir(root.path().join(d)).unwrap();
+        }
+        AgentEnv { root }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.path().join("home")
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.path().join("project")
+    }
+
+    fn run_in(
+        &self,
+        cwd: &std::path::Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> std::process::Output {
+        let mut c = Command::new(bin());
+        c.env_clear();
+        // Windows needs these to start a process at all.
+        for k in ["SYSTEMROOT", "SystemRoot", "WINDIR"] {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
+        }
+        c.env("HOME", self.home())
+            .env("USERPROFILE", self.home())
+            .env("PATH", self.root.path().join("bin"))
+            .envs(env.iter().copied())
+            .current_dir(cwd)
+            .arg("agent")
+            .args(args);
+        c.output().expect("failed to run sniff-rs agent")
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        self.run_in(&self.project(), args, &[])
+    }
+
+    fn write(&self, path: &std::path::Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// Every file and directory under the root, with the bytes of each
+    /// file, in a fixed order.
+    fn tree(&self) -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+        fn walk(
+            dir: &std::path::Path,
+            base: &std::path::Path,
+            out: &mut std::collections::BTreeMap<String, Option<Vec<u8>>>,
+        ) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if p.is_dir() {
+                    out.insert(rel, None);
+                    walk(&p, base, out);
+                } else {
+                    out.insert(rel, Some(std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(self.root.path(), self.root.path(), &mut out);
+        out
+    }
+}
+
+fn stdout_lines(out: &std::process::Output) -> Vec<String> {
+    String::from_utf8(out.stdout.clone())
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// A line's status word (`created`, `unchanged`, ...).
+fn status_of(line: &str) -> &str {
+    line.split_whitespace().next().unwrap_or("")
+}
+
+fn read_json(path: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap())
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+#[test]
+fn agent_init_writes_each_assistants_files_and_a_second_run_changes_nothing() {
+    let env = AgentEnv::new();
+    let out = env.run(&["init"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout_lines(&out),
+        [
+            "created   .mcp.json",
+            "created   .claude/skills/sniff-rs/SKILL.md",
+            "created   .cursor/mcp.json",
+            "created   .cursor/rules/sniff-rs.mdc",
+            "created   AGENTS.md",
+            "created   .gemini/settings.json",
+            "created   GEMINI.md",
+            "created   .vscode/mcp.json",
+            "created   .github/copilot-instructions.md",
+            "skipped   windsurf (no project file; `sniff-rs agent install` registers the server for the user)",
+        ]
+    );
+    let p = env.project();
+    let plain = serde_json::json!({"command": "sniff-rs", "args": ["mcp"]});
+    let typed = serde_json::json!({"type": "stdio", "command": "sniff-rs", "args": ["mcp"]});
+    assert_eq!(read_json(&p.join(".mcp.json"))["mcpServers"]["sniff-rs"], plain);
+    assert_eq!(
+        read_json(&p.join(".cursor/mcp.json"))["mcpServers"]["sniff-rs"],
+        typed
+    );
+    assert_eq!(
+        read_json(&p.join(".gemini/settings.json"))["mcpServers"]["sniff-rs"],
+        plain
+    );
+    assert_eq!(read_json(&p.join(".vscode/mcp.json"))["servers"]["sniff-rs"], typed);
+    assert_eq!(
+        std::fs::read_to_string(p.join(".mcp.json")).unwrap(),
+        "{\n  \"mcpServers\": {\n    \"sniff-rs\": {\n      \"command\": \"sniff-rs\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}\n"
+    );
+    let skill = std::fs::read_to_string(p.join(".claude/skills/sniff-rs/SKILL.md")).unwrap();
+    assert!(
+        skill.starts_with("---\nname: sniff-rs\ndescription: "),
+        "{skill}"
+    );
+    let rule = std::fs::read_to_string(p.join(".cursor/rules/sniff-rs.mdc")).unwrap();
+    assert!(rule.contains("\nalwaysApply: false\n---\n"), "{rule}");
+    let block = String::from_utf8(env.run(&["print", "--assistant", "codex"]).stdout).unwrap();
+    for f in ["AGENTS.md", "GEMINI.md", ".github/copilot-instructions.md"] {
+        assert_eq!(std::fs::read_to_string(p.join(f)).unwrap(), block, "{f}");
+    }
+    // The second run changes nothing.
+    let tree = env.tree();
+    let again = env.run(&["init"]);
+    assert!(again.status.success());
+    for line in stdout_lines(&again) {
+        assert!(
+            matches!(status_of(&line), "unchanged" | "skipped"),
+            "{line}"
+        );
+    }
+    assert_eq!(env.tree(), tree);
+}
+
+#[test]
+fn agent_init_takes_a_directory_and_one_assistant() {
+    let env = AgentEnv::new();
+    let p = env.project();
+    let out = env.run_in(
+        env.root.path(),
+        &["init", p.to_str().unwrap(), "--assistant", "codex"],
+        &[],
+    );
+    assert!(out.status.success());
+    let lines = stdout_lines(&out);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("created   ") && lines[0].ends_with("AGENTS.md"));
+    let names: Vec<String> = std::fs::read_dir(&p)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["AGENTS.md"]);
+    // A directory that does not exist is an error.
+    let out = env.run(&["init", "no-such-dir"]);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn agent_install_changes_only_the_assistants_that_are_installed() {
+    let env = AgentEnv::new();
+    let h = env.home();
+    std::fs::create_dir(h.join(".cursor")).unwrap();
+    std::fs::create_dir(h.join(".codex")).unwrap();
+    let out = env.run(&["install"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (devin, devin_file) = if cfg!(windows) {
+        ("AppData/Roaming/devin", "AppData/Roaming/devin/mcp_config.json")
+    } else {
+        (".config/devin", ".config/devin/mcp_config.json")
+    };
+    assert_eq!(
+        stdout_lines(&out),
+        [
+            "skipped   ~/.claude/skills/sniff-rs/SKILL.md (claude is not installed: ~/.claude does not exist)".to_string(),
+            "skipped   claude user-scope MCP server sniff-rs (claude is not installed: ~/.claude does not exist)".to_string(),
+            "created   ~/.cursor/mcp.json".to_string(),
+            "created   ~/.codex/config.toml".to_string(),
+            "skipped   ~/.gemini/settings.json (gemini is not installed: ~/.gemini does not exist)".to_string(),
+            "skipped   vscode user mcp.json (its place depends on the OS and the VS Code profile; run: code --add-mcp '{\"name\":\"sniff-rs\",\"type\":\"stdio\",\"command\":\"sniff-rs\",\"args\":[\"mcp\"]}')".to_string(),
+            format!("skipped   ~/{devin_file} (windsurf is not installed: ~/{devin} does not exist)"),
+        ]
+    );
+    assert_eq!(
+        read_json(&h.join(".cursor/mcp.json"))["mcpServers"]["sniff-rs"],
+        serde_json::json!({"type": "stdio", "command": "sniff-rs", "args": ["mcp"]})
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.join(".codex/config.toml")).unwrap(),
+        "# sniff-rs:begin\n[mcp_servers.sniff-rs]\ncommand = \"sniff-rs\"\nargs = [\"mcp\"]\n# sniff-rs:end\n"
+    );
+    // Nothing was made for an assistant that is not installed.
+    for d in [".claude", ".gemini", ".config", "AppData"] {
+        assert!(!h.join(d).exists(), "{d}");
+    }
+    let tree = env.tree();
+    let again = env.run(&["install"]);
+    for line in stdout_lines(&again) {
+        assert!(
+            matches!(status_of(&line), "unchanged" | "skipped"),
+            "{line}"
+        );
+    }
+    assert_eq!(env.tree(), tree);
+}
+
+#[test]
+fn agent_install_honours_the_documented_config_variables() {
+    let env = AgentEnv::new();
+    let codex = env.root.path().join("codex-home");
+    let gemini = env.root.path().join("gemini-home");
+    std::fs::create_dir(&codex).unwrap();
+    std::fs::create_dir_all(gemini.join(".gemini")).unwrap();
+    let out = env.run_in(
+        &env.project(),
+        &["install", "--assistant", "codex,gemini"],
+        &[
+            ("CODEX_HOME", codex.to_str().unwrap()),
+            ("GEMINI_CLI_HOME", gemini.to_str().unwrap()),
+        ],
+    );
+    assert!(out.status.success());
+    assert!(codex.join("config.toml").is_file());
+    assert!(gemini.join(".gemini/settings.json").is_file());
+    assert!(!env.home().join(".codex").exists());
+}
+
+#[test]
+fn agent_dry_run_writes_nothing_and_prints_the_same_lines() {
+    let env = AgentEnv::new();
+    std::fs::create_dir(env.home().join(".gemini")).unwrap();
+    env.write(&env.project().join("AGENTS.md"), b"# Agents\n");
+    env.write(&env.home().join(".gemini/settings.json"), b"{\"a\": 1}");
+    for args in [&["init"][..], &["install"], &["init", "--uninstall"], &["install", "--uninstall"]] {
+        let before = env.tree();
+        let mut dry: Vec<&str> = args.to_vec();
+        dry.push("--dry-run");
+        let d = env.run(&dry);
+        assert!(d.status.success());
+        assert!(String::from_utf8_lossy(&d.stderr).contains("dry run"));
+        assert_eq!(env.tree(), before, "{args:?}");
+        let real = env.run(args);
+        assert!(real.status.success());
+        assert_eq!(stdout_lines(&d), stdout_lines(&real), "{args:?}");
+    }
+}
+
+#[test]
+fn agent_uninstall_restores_each_seeded_file_byte_for_byte() {
+    let env = AgentEnv::new();
+    let (p, h) = (env.project(), env.home());
+    // Seeds with other servers and keys, in formats that the JSON writer
+    // would not choose itself (4 spaces, one line, a tab, CRLF).
+    env.write(
+        &p.join(".mcp.json"),
+        b"{\n    \"mcpServers\": {\n        \"db\": {\"command\": \"pg\", \"args\": [\"--ro\"]}\n    },\n    \"zeta\": 1.50\n}\n",
+    );
+    env.write(
+        &p.join(".vscode/mcp.json"),
+        b"{\"inputs\":[],\"servers\":{\"x\":{\"type\":\"stdio\",\"command\":\"x\"}}}",
+    );
+    env.write(
+        &p.join(".gemini/settings.json"),
+        b"{\r\n\t\"theme\": \"Dark\"\r\n}\r\n",
+    );
+    env.write(&p.join("AGENTS.md"), b"# Agents\n\nUse cargo.\n");
+    env.write(&p.join("GEMINI.md"), b"# Gemini\r\n\r\nText\r\n");
+    env.write(&h.join(".cursor/mcp.json"), b"{\"mcpServers\": {}}\n");
+    env.write(
+        &h.join(".codex/config.toml"),
+        b"model = \"o3\"  # mine\n\n[mcp_servers.docs]\ncommand = \"docs\"\nargs = [\n  \"a\", # one\n]\n",
+    );
+    env.write(
+        &h.join(".claude/skills/other/SKILL.md"),
+        b"---\nname: other\n---\n",
+    );
+    std::fs::create_dir_all(h.join(".gemini")).unwrap();
+    let before = env.tree();
+    assert!(env.run(&["init"]).status.success());
+    let installed = env.run(&["install"]);
+    assert!(installed.status.success());
+    let lines = stdout_lines(&installed);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "created   ~/.cursor/mcp.json.sniff-rs-backup"),
+        "{lines:?}"
+    );
+    // Other keys stay, in order.
+    let mcp = read_json(&p.join(".mcp.json"));
+    let keys: Vec<&String> = mcp["mcpServers"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["db", "sniff-rs"]);
+    let top: Vec<&String> = mcp.as_object().unwrap().keys().collect();
+    assert_eq!(top, ["mcpServers", "zeta"]);
+    assert_ne!(env.tree(), before);
+    for args in [&["init", "--uninstall"][..], &["install", "--uninstall"]] {
+        let out = env.run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let after = env.tree();
+    for (k, v) in &before {
+        assert_eq!(after.get(k), Some(v), "{k}");
+    }
+    assert_eq!(after, before);
+    // A second uninstall changes nothing.
+    for args in [&["init", "--uninstall"][..], &["install", "--uninstall"]] {
+        for line in stdout_lines(&env.run(args)) {
+            assert!(
+                matches!(status_of(&line), "unchanged" | "skipped"),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn agent_uninstall_keeps_an_edited_skill_and_still_removes_an_edited_block() {
+    let env = AgentEnv::new();
+    let p = env.project();
+    assert!(
+        env.run(&["init", "--assistant", "claude,codex"])
+            .status
+            .success()
+    );
+    let skill = p.join(".claude/skills/sniff-rs/SKILL.md");
+    env.write(&skill, b"my own words\n");
+    let agents = p.join("AGENTS.md");
+    let text = std::fs::read_to_string(&agents)
+        .unwrap()
+        .replace("## When to use it", "## Mine");
+    env.write(&agents, text.as_bytes());
+    let out = env.run(&["init", "--uninstall", "--assistant", "claude,codex"]);
+    assert!(out.status.success());
+    let lines = stdout_lines(&out);
+    assert!(
+        lines.contains(&"kept      .claude/skills/sniff-rs/SKILL.md (edited by you)".to_string()),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"removed   AGENTS.md".to_string()), "{lines:?}");
+    assert_eq!(std::fs::read(&skill).unwrap(), b"my own words\n");
+    assert!(!agents.exists() && !p.join(".mcp.json").exists());
+}
+
+#[test]
+fn agent_refuses_a_jsonc_file_and_changes_the_others() {
+    let env = AgentEnv::new();
+    let p = env.project();
+    let jsonc = b"{\n  // my servers\n  \"servers\": {},\n}\n";
+    env.write(&p.join(".vscode/mcp.json"), jsonc);
+    let out = env.run(&["init", "--assistant", "vscode"]);
+    assert_eq!(out.status.code(), Some(1));
+    let lines = stdout_lines(&out);
+    assert!(
+        lines[0].starts_with("skipped   .vscode/mcp.json (it is not plain JSON"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[0].ends_with(
+            "add \"sniff-rs\":{\"type\":\"stdio\",\"command\":\"sniff-rs\",\"args\":[\"mcp\"]} under \"servers\" by hand)"
+        ),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], "created   .github/copilot-instructions.md");
+    assert_eq!(std::fs::read(p.join(".vscode/mcp.json")).unwrap(), jsonc);
+    assert!(!p.join(".vscode/mcp.json.sniff-rs-backup").exists());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("1 file was not changed"));
+}
+
+#[test]
+fn agent_refuses_a_foreign_mcp_servers_table_in_the_codex_config() {
+    let env = AgentEnv::new();
+    let cfg = env.home().join(".codex/config.toml");
+    let foreign = b"[mcp_servers.sniff-rs]\ncommand = \"/old/sniff\"\n";
+    env.write(&cfg, foreign);
+    let out = env.run(&["install", "--assistant", "codex"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout_lines(&out),
+        ["skipped   ~/.codex/config.toml (line 1 already defines [mcp_servers.sniff-rs] outside the sniff-rs block)"]
+    );
+    assert_eq!(std::fs::read(&cfg).unwrap(), foreign);
+}
+
+#[test]
+fn agent_install_prints_the_claude_command_when_claude_is_not_on_path() {
+    let env = AgentEnv::new();
+    std::fs::create_dir(env.home().join(".claude")).unwrap();
+    let out = env.run(&["install", "--assistant", "claude"]);
+    assert!(out.status.success());
+    assert_eq!(
+        stdout_lines(&out),
+        [
+            "created   ~/.claude/skills/sniff-rs/SKILL.md",
+            "skipped   claude user-scope MCP server sniff-rs (claude is not on PATH; run: claude mcp add --scope user sniff-rs -- sniff-rs mcp)",
+        ]
+    );
+    assert!(!env.home().join(".claude.json").exists());
+    let out = env.run(&["install", "--assistant", "claude", "--uninstall"]);
+    assert!(out.status.success());
+    assert_eq!(
+        stdout_lines(&out),
+        [
+            "removed   ~/.claude/skills/sniff-rs/SKILL.md",
+            "unchanged claude user-scope MCP server sniff-rs",
+        ]
+    );
+    // The skills directory that only we used is gone; ~/.claude stays.
+    assert!(!env.home().join(".claude/skills").exists());
+    assert!(env.home().join(".claude").is_dir());
+}
+
+/// A stand-in `claude` that records its arguments and writes the
+/// `.claude.json` that the real one would write. It is the only `claude`
+/// on the PATH of the runs.
+#[cfg(unix)]
+fn fake_claude(env: &AgentEnv) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let script = r#"#!/bin/sh
+printf '%s ' "$@" >> "$HOME/claude-calls.txt"
+printf '\n' >> "$HOME/claude-calls.txt"
+if [ "$2" = add ]; then
+  printf '{"mcpServers":{"sniff-rs":{"type":"stdio","command":"sniff-rs","args":["mcp"],"env":{}}}}\n' > "$HOME/.claude.json"
+elif [ "$2" = remove ]; then
+  printf '{"mcpServers":{}}\n' > "$HOME/.claude.json"
+fi
+"#;
+    let path = env.root.path().join("bin/claude");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.home().join("claude-calls.txt")
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_install_registers_the_claude_server_through_the_claude_program() {
+    let env = AgentEnv::new();
+    std::fs::create_dir(env.home().join(".claude")).unwrap();
+    let calls = fake_claude(&env);
+    let calls_text = || std::fs::read_to_string(&calls).unwrap_or_default();
+    // A dry run does not start claude.
+    let out = env.run(&["install", "--assistant", "claude", "--dry-run"]);
+    assert!(out.status.success());
+    assert_eq!(calls_text(), "");
+    assert_eq!(
+        stdout_lines(&out)[1],
+        "created   claude user-scope MCP server sniff-rs (claude mcp add --scope user sniff-rs -- sniff-rs mcp)"
+    );
+    let out = env.run(&["install", "--assistant", "claude"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(calls_text(), "mcp add --scope user sniff-rs -- sniff-rs mcp \n");
+    // The entry is there now, so claude is not started again.
+    let out = env.run(&["install", "--assistant", "claude"]);
+    assert_eq!(
+        stdout_lines(&out),
+        [
+            "unchanged ~/.claude/skills/sniff-rs/SKILL.md",
+            "unchanged claude user-scope MCP server sniff-rs",
+        ]
+    );
+    assert_eq!(calls_text().lines().count(), 1);
+    let out = env.run(&["install", "--assistant", "claude", "--uninstall"]);
+    assert!(out.status.success());
+    assert_eq!(
+        stdout_lines(&out)[1],
+        "removed   claude user-scope MCP server sniff-rs (claude mcp remove sniff-rs --scope user)"
+    );
+    assert_eq!(
+        calls_text().lines().nth(1),
+        Some("mcp remove sniff-rs --scope user ")
+    );
+    // A user-scope sniff-rs entry that runs another program is refused.
+    std::fs::write(
+        env.home().join(".claude.json"),
+        r#"{"mcpServers":{"sniff-rs":{"command":"node","args":["x.js"]}}}"#,
+    )
+    .unwrap();
+    let out = env.run(&["install", "--assistant", "claude"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout_lines(&out)[1].contains("runs another command"));
+    assert_eq!(calls_text().lines().count(), 2);
+    // CLAUDE_CONFIG_DIR moves the skill and the .claude.json that is read;
+    // an absolute path to sniff-rs counts as ours.
+    let cfg = env.root.path().join("claude-config");
+    std::fs::create_dir(&cfg).unwrap();
+    std::fs::write(
+        cfg.join(".claude.json"),
+        r#"{"mcpServers":{"sniff-rs":{"command":"/opt/sniff-rs","args":["mcp"]}}}"#,
+    )
+    .unwrap();
+    let out = env.run_in(
+        &env.project(),
+        &["install", "--assistant", "claude"],
+        &[("CLAUDE_CONFIG_DIR", cfg.to_str().unwrap())],
+    );
+    assert!(out.status.success());
+    assert!(cfg.join("skills/sniff-rs/SKILL.md").is_file());
+    assert!(stdout_lines(&out)[1].starts_with("unchanged claude"));
+    assert_eq!(calls_text().lines().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_init_does_not_follow_a_symbolic_link() {
+    let env = AgentEnv::new();
+    let outside = env.root.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, env.project().join(".cursor")).unwrap();
+    std::os::unix::fs::symlink(outside.join("agents.md"), env.project().join("AGENTS.md")).unwrap();
+    let out = env.run(&["init", "--assistant", "cursor,codex"]);
+    assert_eq!(out.status.code(), Some(1));
+    let lines = stdout_lines(&out);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for line in &lines {
+        assert!(
+            line.starts_with("skipped") && line.contains("symbolic link"),
+            "{line}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn agent_print_shows_the_instruction_text() {
+    let env = AgentEnv::new();
+    let plain = String::from_utf8(env.run(&["print"]).stdout).unwrap();
+    assert!(plain.starts_with("# sniff-rs\n"), "{plain}");
+    assert!(plain.lines().count() < 60);
+    let skill = String::from_utf8(env.run(&["print", "--assistant", "claude"]).stdout).unwrap();
+    assert!(skill.starts_with("---\nname: sniff-rs\n") && skill.ends_with(&plain));
+    let block = String::from_utf8(env.run(&["print", "--assistant", "gemini"]).stdout).unwrap();
+    assert!(block.starts_with("<!-- sniff-rs:begin -->\n## sniff-rs\n"));
+    assert!(block.ends_with("<!-- sniff-rs:end -->\n"));
+    let help = env.run(&["--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("sniff-rs agent init [DIR]"));
+    for bad in [
+        &["print", "--assistant", "claude,codex"][..],
+        &["print", "--dry-run"],
+        &["frob"],
+        &[],
+    ] {
+        assert!(!env.run(bad).status.success(), "{bad:?}");
+    }
+}

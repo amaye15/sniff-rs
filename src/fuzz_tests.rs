@@ -2224,3 +2224,254 @@ fn mcp_survives_long_lines_deep_nesting_and_bad_utf8() {
         "{replies:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// sniff-rs agent: the JSON, Markdown-block and TOML-block editors
+// ---------------------------------------------------------------------------
+//
+// Each editor reads a file that the user controls. Besides "no panic", each
+// target checks what the editor promises for every input that it accepts:
+// a second install changes nothing, and an uninstall gives the old bytes
+// back (for Markdown and TOML, plus one line end when the old text did not
+// end with one). A refused input is fine: the file is then not changed.
+
+use crate::agent_files::{self as agent, Change};
+
+/// The line end that the block editors add to `text`.
+fn eol_of(text: &[u8]) -> &'static [u8] {
+    if text.windows(2).any(|w| w == b"\r\n") {
+        b"\r\n"
+    } else {
+        b"\n"
+    }
+}
+
+/// What an uninstall of an appended block gives back: the old text, with a
+/// line end when it did not end with one. An empty file is removed.
+fn expected_after_block_round_trip(old: &[u8]) -> Change {
+    if old.is_empty() {
+        return Change::Remove;
+    }
+    let mut want = old.to_vec();
+    if !old.ends_with(b"\n") {
+        want.extend_from_slice(eol_of(old));
+    }
+    Change::Write(want)
+}
+
+const AGENT_JSON_TOKENS: &[&[u8]] = &[
+    b"{",
+    b"}",
+    b"[",
+    b"]",
+    b",",
+    b":",
+    b"\"mcpServers\"",
+    b"\"servers\"",
+    b"\"sniff-rs\"",
+    b"{\"command\":\"sniff-rs\",\"args\":[\"mcp\"]}",
+    b"// note\n",
+    b"/* c */",
+    b"\\ud800",
+    b"1e999",
+    b"12345678901234567890123",
+    b"\xef\xbb\xbf",
+    b"\r\n",
+    b"\xff",
+];
+
+#[test]
+fn fuzz_agent_json() {
+    let seeds = vec![
+        s("{\"mcpServers\": {\"db\": {\"command\": \"pg\", \"args\": [\"--ro\"]}}, \"theme\": \"Dark\"}\n"),
+        s("{\n    \"servers\": {\"x\": {\"type\": \"stdio\", \"command\": \"x\"}},\n    \"inputs\": []\n}"),
+        s("{\r\n\t\"a\": [1, 2.5, -0, 1e3, true, null, \"\\u00e9\"],\r\n\t\"b\": {\"c\": {}}\r\n}\r\n"),
+        s("\u{feff}{\"mcpServers\": {\"sniff-rs\": {\"command\": \"/opt/sniff-rs\", \"args\": [\"mcp\"]}}}"),
+        s("{\"mcpServers\": {\"sniff-rs\": {\"command\": \"other\"}}, \"x\": 1}"),
+        s("{\n  // a comment\n  \"mcpServers\": {},\n}\n"),
+        s("  \n"),
+        s("[1, 2, 3]"),
+    ];
+    let entry = agent::server_entry(false);
+    fuzz("agent_json", &seeds, AGENT_JSON_TOKENS, true, |input| {
+        let _ = agent::json_uninstall(Some(input), None, "mcpServers");
+        let _ = agent::json_uninstall(Some(input), Some(input), "mcpServers");
+        let Ok(change) = agent::json_install(Some(input), "mcpServers", &entry) else {
+            return;
+        };
+        let Change::Write(new) = change else {
+            return;
+        };
+        // The new file is plain JSON with our current entry.
+        let doc = crate::json_support::from_slice(
+            new.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&new),
+        )
+        .expect("the editor wrote JSON that does not parse");
+        let ours = doc
+            .get("mcpServers")
+            .and_then(|c| c.get("sniff-rs"))
+            .expect("no mcpServers.sniff-rs after install");
+        assert!(agent::entry_is_current(ours, &entry));
+        assert_eq!(
+            agent::json_install(Some(&new), "mcpServers", &entry).unwrap(),
+            Change::Unchanged,
+            "a second install changed the file"
+        );
+        // When the old file had no entry of ours, the uninstall gives its
+        // bytes back from the backup.
+        let had_ours = std::str::from_utf8(input)
+            .ok()
+            .map(|t| t.strip_prefix('\u{feff}').unwrap_or(t))
+            .filter(|t| !t.trim().is_empty())
+            .and_then(|t| crate::json_support::from_str(t).ok())
+            .is_some_and(|d| {
+                d.get("mcpServers")
+                    .and_then(|c| c.get("sniff-rs"))
+                    .is_some()
+            });
+        let back = agent::json_uninstall(Some(&new), Some(input), "mcpServers").unwrap();
+        if !had_ours {
+            assert_eq!(
+                back.change,
+                Change::Write(input.to_vec()),
+                "the uninstall did not give the old bytes back"
+            );
+            assert!(back.restored_backup);
+        }
+    });
+}
+
+const AGENT_MD_TOKENS: &[&[u8]] = &[
+    b"<!-- sniff-rs:begin -->\n",
+    b"<!-- sniff-rs:end -->\n",
+    b"<!-- sniff-rs:begin -->",
+    b"```\n",
+    b"```rust\n",
+    b"~~~~\n",
+    b"    ",
+    b"\n",
+    b"\r\n",
+    b"\r",
+    b"# heading\n",
+    b"\xef\xbb\xbf",
+    b"\xff",
+];
+
+#[test]
+fn fuzz_agent_markdown_block() {
+    let block = agent::md_block_lines().join("\n");
+    let seeds = vec![
+        s("# Agents\n\nUse cargo.\n"),
+        s("# Gemini\r\n\r\nText\r\n"),
+        s("no final newline"),
+        format!("top\n\n{block}\nafter\n").into_bytes(),
+        format!("```md\n{}\n```\n", agent::MD_BEGIN).into_bytes(),
+        format!("{}\n{}\n", agent::MD_END, agent::MD_BEGIN).into_bytes(),
+        s("```\nan open fence\n"),
+        s(""),
+    ];
+    fuzz("agent_markdown_block", &seeds, AGENT_MD_TOKENS, true, |input| {
+        let _ = agent::md_uninstall(Some(input));
+        let Ok(Change::Write(new)) = agent::md_install(Some(input)) else {
+            return;
+        };
+        assert_eq!(
+            agent::md_install(Some(&new)).unwrap(),
+            Change::Unchanged,
+            "a second install changed the file"
+        );
+        let back = agent::md_uninstall(Some(&new)).expect("the uninstall refused our own file");
+        let had_block = std::str::from_utf8(input)
+            .unwrap()
+            .contains("sniff-rs:");
+        if !had_block {
+            assert_eq!(back, expected_after_block_round_trip(input));
+        }
+    });
+}
+
+const AGENT_TOML_TOKENS: &[&[u8]] = &[
+    b"# sniff-rs:begin\n",
+    b"# sniff-rs:end\n",
+    b"[mcp_servers.sniff-rs]\n",
+    b"[mcp_servers]\n",
+    b"[[mcp_servers]]\n",
+    b"mcp_servers = 1\n",
+    b"\"\"\"",
+    b"'''",
+    b"\"",
+    b"'",
+    b"\\",
+    b"\\u00e9",
+    b"[",
+    b"]",
+    b"{",
+    b"}",
+    b"=",
+    b".",
+    b",",
+    b"#",
+    b"\n",
+    b"\r\n",
+    b"\xff",
+];
+
+#[test]
+fn fuzz_agent_toml_block() {
+    let seeds = vec![
+        s("model = \"o3\"  # mine\n\n[mcp_servers.docs]\ncommand = \"docs\"\nargs = [\n  \"a\", # one\n]\n"),
+        s("a.b = \"x\\\"y\"\n'c d' = 'lit'\ne = \"\"\"\ntwo \"\" quotes\"\"\"\nf = '''x''''\n[t.\"u.v\"]\nw = 1979-05-27 07:32:00Z\n[[arr]]\ng = { h = [1, {i = 2}] }\n"),
+        s("# sniff-rs:begin\n[mcp_servers.sniff-rs]\ncommand = \"/opt/sniff-rs\"\nargs = [\"mcp\"]\n# sniff-rs:end\n"),
+        s("x = \"\"\"\n# sniff-rs:begin\n\"\"\"\r\n"),
+        s("[mcp_servers]\n\"sniff-rs\" = { command = \"x\" }\n"),
+        s("no_newline = true"),
+        s(""),
+    ];
+    fuzz("agent_toml_block", &seeds, AGENT_TOML_TOKENS, true, |input| {
+        let _ = agent::toml_uninstall(Some(input));
+        let Ok(Change::Write(new)) = agent::toml_install(Some(input)) else {
+            return;
+        };
+        let text = std::str::from_utf8(&new).unwrap();
+        let scan = agent::toml_scan(text).expect("the editor wrote TOML that does not scan");
+        assert!(
+            scan.statements.iter().any(|st| st.kind
+                == agent::TomlStmtKind::Table(vec![
+                    "mcp_servers".to_string(),
+                    "sniff-rs".to_string()
+                ])),
+            "no [mcp_servers.sniff-rs] after install"
+        );
+        assert_eq!(
+            agent::toml_install(Some(&new)).unwrap(),
+            Change::Unchanged,
+            "a second install changed the file"
+        );
+        let back = agent::toml_uninstall(Some(&new)).expect("the uninstall refused our own file");
+        let had_block = !agent::toml_scan(std::str::from_utf8(input).unwrap())
+            .unwrap()
+            .markers
+            .is_empty();
+        if !had_block {
+            assert_eq!(back, expected_after_block_round_trip(input));
+        }
+    });
+}
+
+#[test]
+fn agent_editors_survive_huge_and_deep_inputs() {
+    let entry = agent::server_entry(true);
+    let mut deep = "[".repeat(1_000_000).into_bytes();
+    deep.extend(b"\n");
+    let long_line = vec![b'a'; 4 << 20];
+    for input in [&deep, &long_line] {
+        assert!(agent::json_install(Some(input), "servers", &entry).is_err());
+        assert!(agent::toml_install(Some(input)).is_err());
+        let _ = agent::md_install(Some(input)).unwrap();
+    }
+    // 100,000 markers: a refusal, not a slow scan.
+    let many = format!("{}\n", agent::MD_BEGIN).repeat(100_000);
+    assert!(agent::md_install(Some(many.as_bytes())).is_err());
+    let many = format!("{}\n", agent::TOML_BEGIN).repeat(100_000);
+    assert!(agent::toml_install(Some(many.as_bytes())).is_err());
+}
