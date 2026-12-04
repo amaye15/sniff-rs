@@ -1129,6 +1129,27 @@ mod tests {
         assert_eq!(walk(&t.0.join("w")), ["a.txt"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_gitignore_that_is_a_symbolic_link_is_not_read() {
+        // gitignore(5), NOTES: git does not follow a symbolic link to a
+        // .gitignore in the work tree.
+        let t = Tree::new("symlink");
+        t.write("rules.txt", "a.csv\n");
+        t.write("a.csv", "");
+        std::os::unix::fs::symlink(t.0.join("rules.txt"), t.0.join(GITIGNORE)).unwrap();
+        assert_eq!(walk(&t.0), [".gitignore", "a.csv", "rules.txt"]);
+        std::os::unix::fs::symlink(t.0.join("rules.txt"), t.0.join(SNIFF_IGNORE)).unwrap();
+        assert_eq!(
+            walk(&t.0),
+            [".gitignore", ".sniff-rs-ignore", "a.csv", "rules.txt"]
+        );
+        // The same rules in a regular file are read.
+        fs::remove_file(t.0.join(GITIGNORE)).unwrap();
+        t.write(GITIGNORE, "a.csv\n");
+        assert_eq!(walk(&t.0), [".gitignore", ".sniff-rs-ignore", "rules.txt"]);
+    }
+
     // --- Equivalence with git's wildmatch ---
 
     /// A direct port of git's `dowild` (wildmatch.c, WM_PATHNAME, no

@@ -243,11 +243,11 @@ repository inside it; with `require_git(true)` it stops there, as git does.
 
 ### Unit, integration and fuzz tests
 
-- `src/ignore_rules.rs` has 26 unit tests: one for each rule of the
+- `src/ignore_rules.rs` has 27 unit tests: one for each rule of the
   PATTERN FORMAT section of gitignore(5), its examples, line ends, the
   rules of a walk (precedence, a file under an excluded folder, the work
   tree above the input, an ignored input, a nested repository, a `gitdir:`
-  file with `commondir`), and
+  file with `commondir`, an ignore file that is a symbolic link), and
   `the_matcher_agrees_with_a_port_of_git_wildmatch`: 200,000 random short
   patterns and paths, the set-of-states matcher against a direct port of
   git's backtracking `dowild`.
@@ -271,6 +271,30 @@ repository inside it; with `require_git(true)` it stops there, as git does.
   lines). In a debug build with `SNIFF_FUZZ_ITERS=20000`: 20,011 and
   20,008 inputs, no panic, slowest calls 0.21 s and 0.15 s. The first such
   run found the `[:` scan (see "The matcher").
+
+### The builds and the baseline
+
+| Step | Result |
+|---|---|
+| `cargo +nightly test --release --no-fail-fast` | 983 library tests pass (16 ignored), 933 integration tests pass |
+| `cargo test --release --no-default-features --no-fail-fast` | 661 library tests pass (13 ignored), 370 integration tests pass |
+| `cargo +nightly fmt --check`; `cargo fmt --check` in `tools/oracles` | clean |
+| the CI lint (`clippy --all-targets -D warnings`); `clippy --all-targets -D warnings` in `tools/oracles` | no finding |
+| `cargo test` in `tools/oracles` | 93 pass |
+| `xtask features` | 39 features checked, 0 with problems |
+| `xtask sweep target/release/sniff-rs tests/fixtures` | 3,780 runs (exit 0: 3,133, exit 1: 647), 0 problems |
+| `xtask compare` (baseline: `main` at 8ede8c7) | 3,717 runs, 0 differ |
+
+## Output differences
+
+`xtask compare` finds no difference. No graph fixture holds a
+`.gitignore`, and the root `.gitignore` of the repository hides no graph
+fixture file (see "Pitfall"). The new fixture `edge_graph_ignore` keeps
+its ignore files under other names, so both binaries read all its files.
+Outside the fixtures, the output changes where a `.gitignore`,
+`.git/info/exclude` or `.sniff-rs-ignore` ignores files of the graphed
+folder: those files are no longer nodes. The error for a folder whose
+every file is ignored is new.
 
 ## Pitfall
 
