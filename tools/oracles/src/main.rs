@@ -23,6 +23,7 @@ mod git_check;
 mod image_fixtures;
 mod images_check;
 mod live_db_check;
+mod mcp_check;
 mod msg_check;
 mod msg_fixtures;
 mod people_check;
@@ -209,6 +210,11 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "live-db-check",
         live_db_check::run,
         "[--seeds N] [--pg-host H] [--pg-port N] [--my-port N]   graph --db against server catalogs (needs servers)",
+    ),
+    (
+        "mcp-check",
+        mcp_check::run,
+        "[DIR...]   sniff-rs mcp against rmcp (the official MCP SDK), jsonschema and the CLI",
     ),
 ];
 

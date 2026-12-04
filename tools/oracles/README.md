@@ -126,6 +126,7 @@ the old script (`--seeds`, `--folders`, `--books`, `--docs` and so on).
 $O columns-check --seeds 40
 $O queries-check --queries 40
 $O git-check --repos 25 --break      # exit status 1: the check can fail
+$O mcp-check                         # sniff-rs mcp, in every MCP revision
 ```
 
 Some checks run a helper program from the sniff-rs crate. Build the examples
@@ -153,6 +154,7 @@ first: `cargo +nightly build --release --examples`.
 | `audio-check` | the artist, composer and album read from tags | `lofty` | `--example file_meta` |
 | `doc-text-check` | the text read from RTF, ODT, DOCX and EPUB | LibreOffice's own text export | LibreOffice (`soffice`), `--example doc_text` |
 | `live-db-check` | `--db` tables and declared joins | the catalogs of real PostgreSQL and MySQL servers | the two servers (see above), `psql`, `mysql` |
+| `mcp-check` | `sniff-rs mcp` in each MCP revision: tools, schemas, results, errors, raw lines | `rmcp` (the official MCP SDK) as the client, `jsonschema`, the CLI's own output | nothing |
 
 Notes:
 
@@ -182,6 +184,18 @@ Notes:
 - `images-check` leaves out the JPEG files that `jpeg-encoder` writes with a
   corrupt optimised Huffman table, and prints how many (finding 1 of the same
   doc).
+- `mcp-check` starts `sniff-rs mcp` with `rmcp` over a child-process stdio
+  transport, once in each revision (the `initialize` handshake of
+  2024-11-05 to 2025-11-25, and `server/discover` of 2026-07-28), on
+  `edge_knowledge_graph`, on a `graph.json` that `sniff-rs graph` writes
+  for it, on `edge_graph_code`, and on a server with `--confidence
+  extracted`. Each result must equal the CLI command's Markdown, and its
+  structured content the command's `--output-format json`, as parsed JSON.
+  `jsonschema` checks each input schema against its meta-schema, and
+  decides which bad arguments break a schema (then -32602, or a tool error
+  from 2025-11-25 on). A raw-line part writes lines to the child's stdin
+  with no SDK between. `--break` runs the CLI side of `communities` with
+  `--top 1`.
 - `images-check` writes its pictures with `image_fixtures::smooth_image`, a
   picture generator of the same kind as the old NumPy one, so the numbers of
   the `copies` part differ in detail from the old numbers.
