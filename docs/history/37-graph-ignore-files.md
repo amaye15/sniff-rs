@@ -276,8 +276,8 @@ repository inside it; with `require_git(true)` it stops there, as git does.
 
 | Step | Result |
 |---|---|
-| `cargo +nightly test --release --no-fail-fast` | 983 library tests pass (16 ignored), 933 integration tests pass |
-| `cargo test --release --no-default-features --no-fail-fast` | 661 library tests pass (13 ignored), 370 integration tests pass |
+| `cargo +nightly test --release --no-fail-fast` | 984 library tests pass (16 ignored), 933 integration tests pass |
+| `cargo test --release --no-default-features --no-fail-fast` | 662 library tests pass (13 ignored), 370 integration tests pass |
 | `cargo +nightly fmt --check`; `cargo fmt --check` in `tools/oracles` | clean |
 | the CI lint (`clippy --all-targets -D warnings`); `clippy --all-targets -D warnings` in `tools/oracles` | no finding |
 | `cargo test` in `tools/oracles` | 93 pass |
