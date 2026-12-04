@@ -108,3 +108,8 @@ anywhere, and every tool and oracle is Rust. Then read your spec.
   passed alone (0.7 to 1.0 s) and on CI.
 - `actions/checkout@v4` runs on Node.js 20, which GitHub deprecated.
   Move the workflows to a version that uses Node.js 24. (Found in 0c.)
+- Linking, communities, the report and the writes take 40 to 46 s of
+  every graph run on 50,000 files, even after a one-file change (reading
+  that change takes about 3.6 s). Incremental linking is the next large
+  speed gain for `--watch` and the hooks. (Found in 3; numbers in
+  history 38.)

@@ -14,7 +14,8 @@ Subcommands:
 | `sniff-rs <FILE|DIR>` | Profile a file, a directory (one output per file, or `--combine`), a Delta/Iceberg table, or stdin (`-`) |
 | `sniff-rs diff <OLD> <NEW>` | Schema drift between two dictionaries, data files, directories, or two `graph.json` files |
 | `sniff-rs explain/path/rank` | Query the join graph of a dictionary, or the knowledge graph of a folder |
-| `sniff-rs graph <DIR>` | Knowledge graph of a folder: `graph.json`, `GRAPH_REPORT.md`, exports, Obsidian vault; `graph merge` |
+| `sniff-rs graph <DIR>` | Knowledge graph of a folder: `graph.json`, `GRAPH_REPORT.md`, exports, Obsidian vault; `graph merge`; `--watch` rebuilds on change |
+| `sniff-rs graph hook install/uninstall` | Git hooks that rebuild the graph in the background after a commit, merge or branch checkout |
 | `sniff-rs search/neighbors/subgraph/communities` | Query a knowledge graph |
 | `sniff-rs mcp [INPUT]` | A read-only MCP server on stdin and stdout: the graph queries as tools for AI assistants (MCP 2024-11-05 to 2026-07-28) |
 | `sniff-rs agent init/install/print` | Write the MCP server entry and the instruction text into a project, the home configuration, or stdout |
@@ -53,6 +54,9 @@ Pitfalls:
   this repository, because `tests/fixtures` is inside its work tree. A
   local `info/exclude` rule that matches a fixture changes graph test
   and compare results on that machine.
+- A reader that opens a file beside its input (a SQLite `-wal` file, a
+  dBASE memo file) must call `note_side_file`. If it does not, the graph
+  cache can keep a stale result when only that file changes.
 
 ## Source layout
 
@@ -90,6 +94,9 @@ Pitfalls:
       `sqlite_writer` and `regex_lite` read the other graph sources.
     - `ignore_rules` reads the `.gitignore`, `info/exclude` and
       `.sniff-rs-ignore` rules for the graph walk.
+    - `graph_hook` holds `sniff-rs graph hook`. The graph cache tests are
+      in `graph_cache_tests.rs`, which `knowledge_graph.rs` declares with
+      `#[path]`.
   - **Assistants:** `mcp_server` holds `sniff-rs mcp`: the line reader,
     the MCP revisions, the tools and their schemas.
     `agent_files` holds `sniff-rs agent`: the paths of each assistant
@@ -129,9 +136,10 @@ Pitfalls:
 2. **No `unsafe`.**
 3. **No network and no model.** The only outside programs are the ones a
    flag names: `--load-into` (sqlite3/duckdb/psql/mysql), `--db`
-   (psql/mysql) and `--git` (git). The one exception is
-   `sniff-rs agent install`, which the user runs to change their home
-   configuration: it runs `claude mcp add` and `claude mcp remove`.
+   (psql/mysql) and `--git` (git). The two exceptions:
+   `sniff-rs agent install` runs `claude mcp add` and `claude mcp
+   remove`, and `sniff-rs graph hook` runs `git rev-parse`. The user runs
+   each one to change their own configuration or repository.
 4. **Every optional format is a Cargo feature:**
    - Gate the reader with `#[cfg(feature = "x")]`.
    - Add a `#[cfg(not(feature = "x"))]` stub that says "rebuild with
@@ -278,3 +286,4 @@ The full list is in `docs/history/32-known-limitations-roadmap.md`.
 | `35-mcp-server.md` | `sniff-rs mcp`: protocol revisions, tools, the `mcp-check` oracle (phase 1a) |
 | `36-agent-files.md` | `sniff-rs agent`: the files of each assistant, the docs checked, the `agent-files` oracle (phase 1b) |
 | `37-graph-ignore-files.md` | The graph walk honours `.gitignore` and `.sniff-rs-ignore`; the `gitignore-check` oracle (phase 2) |
+| `38-incremental-graph.md` | The graph cache re-reads only what changed; `--watch`; `graph hook`; the `incremental-check` oracle (phase 3) |
