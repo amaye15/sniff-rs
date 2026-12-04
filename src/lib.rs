@@ -20606,6 +20606,9 @@ OPTIONS:
                                 any, unless a call names its own filter
         --min-score <X>         Only links scoring at least X, unless a call
                                 names its own filter
+        --no-ignore             When graphing a directory: also read the
+                                files that .gitignore and .sniff-rs-ignore
+                                files ignore
     -h, --help                  Print this help
 "#;
 
@@ -21468,6 +21471,20 @@ fn collect_files_sorted(
     out: &mut Vec<PathBuf>,
     exclude: &[String],
 ) -> Result<()> {
+    walk_files_sorted(root, dir, out, exclude, &mut None)
+}
+
+/// `collect_files_sorted`, and with `ignore` the `.gitignore` and
+/// `.sniff-rs-ignore` rules of the graph walk: an ignored file is left
+/// out, and an ignored directory is not walked. Without `ignore` the walk
+/// is exactly `collect_files_sorted`.
+fn walk_files_sorted(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    exclude: &[String],
+    ignore: &mut Option<ignore_rules::IgnoreRules>,
+) -> Result<()> {
     let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)
         .with_context(|| format!("failed to read directory {dir:?}"))?
         .collect::<std::io::Result<Vec<_>>>()
@@ -21479,9 +21496,20 @@ fn collect_files_sorted(
         let file_type = entry
             .file_type()
             .with_context(|| format!("failed to stat {path:?}"))?;
+        // git treats a symbolic link as a file, never as a directory.
+        let ignored = |ignore: &mut Option<ignore_rules::IgnoreRules>, is_dir: bool| {
+            ignore.as_mut().is_some_and(|rules| {
+                let hit = rules.is_ignored(&relative_display_path(root, &path), is_dir);
+                if hit {
+                    rules.skipped += 1;
+                }
+                hit
+            })
+        };
         if file_type.is_symlink() {
             if let Ok(target_meta) = fs::metadata(&path)
                 && target_meta.is_file()
+                && !ignored(ignore, false)
             {
                 out.push(path);
             }
@@ -21494,6 +21522,15 @@ fn collect_files_sorted(
             // vault) is output, not input - never walked, so a later run
             // doesn't profile its own `graph.json`.
             if path.join(knowledge_graph::MARKER_FILE).exists() {
+                continue;
+            }
+            // With the ignore rules on: git never looks inside `.git` (and
+            // the graph skips every file in it), and an ignored directory
+            // is not walked.
+            if ignore.is_some() && entry.file_name() == ".git" {
+                continue;
+            }
+            if ignored(ignore, true) {
                 continue;
             }
             // A Delta Lake / Iceberg table is one logical table, not a
@@ -21521,9 +21558,15 @@ fn collect_files_sorted(
                 glob_match(p, &relative) || (!p.contains('/') && glob_match(p, &file_name))
             });
             if !pruned {
-                collect_files_sorted(root, &path, out, exclude)?;
+                if let Some(rules) = ignore.as_mut() {
+                    rules.enter(&path, &relative);
+                }
+                walk_files_sorted(root, &path, out, exclude, ignore)?;
+                if let Some(rules) = ignore.as_mut() {
+                    rules.leave();
+                }
             }
-        } else if file_type.is_file() {
+        } else if file_type.is_file() && !ignored(ignore, false) {
             out.push(path);
         }
     }
@@ -25183,6 +25226,8 @@ OPTIONS:
         --min-score <X>         Only links scoring at least X
         --depth <N>             Also show the neighborhood N hops out (1-6,
                                 default 1)
+        --no-ignore             With a directory: also read the files that
+                                .gitignore and .sniff-rs-ignore files ignore
     -h, --help                  Print this help
 "#;
 
@@ -25223,6 +25268,8 @@ OPTIONS:
         --confidence <LEVEL>    Minimum confidence: extracted, inferred or any
         --min-score <X>         Only follow links scoring at least X
         --paths <N>             Print the N best routes instead of one (1-20)
+        --no-ignore             With a directory: also read the files that
+                                .gitignore and .sniff-rs-ignore files ignore
     -h, --help                  Print this help
 "#;
 
@@ -25275,6 +25322,8 @@ OPTIONS:
         --min-score <X>         Only count links scoring at least X
         --top <N>               List only the N highest-ranked nodes
         --sort <KEY>            degree (default) or importance (PageRank)
+        --no-ignore             With a directory: also read the files that
+                                .gitignore and .sniff-rs-ignore files ignore
     -h, --help                  Print this help
 "#;
 
@@ -25337,6 +25386,9 @@ struct GraphArgs {
     members: bool,
     /// `subgraph` only: an export format asked for by `--output-format`.
     export: Option<String>,
+    /// `--no-ignore`: a directory input is walked without its
+    /// `.gitignore` and `.sniff-rs-ignore` rules.
+    no_ignore: bool,
 }
 
 fn parse_graph_args(raw: &[String], help_text: &str) -> Result<GraphArgs> {
@@ -25350,12 +25402,18 @@ fn parse_graph_args(raw: &[String], help_text: &str) -> Result<GraphArgs> {
     let mut nodes: Vec<String> = Vec::new();
     let mut communities: Vec<usize> = Vec::new();
     let mut members = false;
+    let mut no_ignore = false;
     let mut positionals: Vec<String> = Vec::new();
     let mut i = 0;
     while i < raw.len() {
         let arg = raw[i].as_str();
         if arg == "--members" {
             members = true;
+            i += 1;
+            continue;
+        }
+        if arg == "--no-ignore" {
+            no_ignore = true;
             i += 1;
             continue;
         }
@@ -25482,6 +25540,7 @@ fn parse_graph_args(raw: &[String], help_text: &str) -> Result<GraphArgs> {
         communities,
         members,
         export,
+        no_ignore,
     })
 }
 
@@ -25975,7 +26034,7 @@ fn run_explain(raw: &[String]) -> Result<()> {
     let (positionals, output) = split_graph_rest(&args.rest, 1, "<INPUT> <COLUMN> [OUTPUT_PATH]")?;
     args.output = output;
     let column_spec = positionals[0].clone();
-    if let Some(mut kg) = load_knowledge_graph_input(&args.input, args.samples)? {
+    if let Some(mut kg) = load_knowledge_graph_input(&args.input, args.samples, args.no_ignore)? {
         args.filter.apply(&mut kg);
         let node = knowledge_graph::resolve_node(&kg, &column_spec)?;
         let rendered = knowledge_graph::render_explain(&kg, node, &args.format, args.depth)?;
@@ -26149,7 +26208,7 @@ fn run_path(raw: &[String]) -> Result<()> {
     )?;
     args.output = output;
     let (from, to) = (positionals[0].clone(), positionals[1].clone());
-    if let Some(mut kg) = load_knowledge_graph_input(&args.input, args.samples)? {
+    if let Some(mut kg) = load_knowledge_graph_input(&args.input, args.samples, args.no_ignore)? {
         args.filter.apply(&mut kg);
         let (a, b, routes) = knowledge_graph_routes(&kg, &from, &to, args.paths)?;
         let rendered = knowledge_graph::render_paths(&kg, a, b, &routes, &args.format)?;
@@ -26606,6 +26665,8 @@ OPTIONS:
         --relation <LIST>       Only count these relations (comma-separated)
         --confidence <LEVEL>    Minimum confidence: extracted, inferred or any
         --min-score <X>         Only count links scoring at least X
+        --no-ignore             With a directory: also read the files that
+                                .gitignore and .sniff-rs-ignore files ignore
     -h, --help                  Print this help
 "#;
 
@@ -26632,6 +26693,8 @@ OPTIONS:
         --relation <LIST>       Only follow these relations (comma-separated)
         --confidence <LEVEL>    Minimum confidence: extracted, inferred or any
         --min-score <X>         Only follow links scoring at least X
+        --no-ignore             With a directory: also read the files that
+                                .gitignore and .sniff-rs-ignore files ignore
     -h, --help                  Print this help
 "#;
 
@@ -26664,6 +26727,8 @@ OPTIONS:
         --relation <LIST>       Only follow these relations (comma-separated)
         --confidence <LEVEL>    Minimum confidence: extracted, inferred or any
         --min-score <X>         Only follow links scoring at least X
+        --no-ignore             With a directory: also read the files that
+                                .gitignore and .sniff-rs-ignore files ignore
     -h, --help                  Print this help
 "#;
 
@@ -26691,6 +26756,8 @@ OPTIONS:
         --relation <LIST>       Only count these relations (comma-separated)
         --confidence <LEVEL>    Minimum confidence: extracted, inferred or any
         --min-score <X>         Only count links scoring at least X
+        --no-ignore             With a directory: also read the files that
+                                .gitignore and .sniff-rs-ignore files ignore
     -h, --help                  Print this help
 "#;
 
@@ -26700,7 +26767,7 @@ fn load_graph_for_query(
     args: &GraphArgs,
     command: &str,
 ) -> Result<knowledge_graph::KnowledgeGraph> {
-    match load_knowledge_graph_input(&args.input, args.samples)? {
+    match load_knowledge_graph_input(&args.input, args.samples, args.no_ignore)? {
         Some(mut kg) => {
             args.filter.apply(&mut kg);
             Ok(kg)
@@ -26854,7 +26921,7 @@ fn run_rank(raw: &[String]) -> Result<()> {
     let (positionals, output) = split_graph_rest(&args.rest, 0, "<INPUT> [OUTPUT_PATH]")?;
     debug_assert!(positionals.is_empty());
     args.output = output;
-    if let Some(mut kg) = load_knowledge_graph_input(&args.input, args.samples)? {
+    if let Some(mut kg) = load_knowledge_graph_input(&args.input, args.samples, args.no_ignore)? {
         args.filter.apply(&mut kg);
         let rendered = knowledge_graph::render_rank(
             &kg,
@@ -27089,6 +27156,15 @@ mod sql_ddl_tests;
 // runs `sqlite3` or `psql`) rather than reading the repository's format.
 mod git_history;
 
+// --- Ignore files (for the walk of `sniff-rs graph`) ---
+//
+// The rules of `.gitignore` and `.sniff-rs-ignore` files, read the way git
+// reads them (gitignore(5), and git's own `dir.c` and `wildmatch.c`), with
+// a hand-rolled glob matcher. git itself is not run: the root of the work
+// tree is the nearest folder above the input that holds `.git`. See
+// docs/history/37-graph-ignore-files.md.
+mod ignore_rules;
+
 // --- Live database schemas (for `sniff-rs graph --db`) ---
 //
 // The tables, columns and keys of a running PostgreSQL or MySQL database,
@@ -27249,6 +27325,18 @@ USAGE:
     (images, video, archives) are nodes too, linked when something names
     them. Version-control and cache folders (.git, __pycache__,
     .ipynb_checkpoints, node_modules) and OS clutter (.DS_Store) are skipped.
+
+    Files that a .gitignore ignores are skipped, as git skips them
+    (gitignore(5)). The rules come from each .gitignore in the input and,
+    when the input is in a git work tree, from each .gitignore above it up
+    to the root of the work tree and from .git/info/exclude. A
+    .sniff-rs-ignore file in the input has the same syntax; in one folder
+    its lines come after those of .gitignore, so they win. An ignored
+    folder is not walked, but the input folder itself always is. The
+    global git excludes file (core.excludesFile) is not read, and case
+    must match. --no-ignore (or ignore = false under [graph] in the config
+    file) reads every file.
+
     Every link carries graphify's EXTRACTED / INFERRED / AMBIGUOUS
     confidence and its evidence; communities come from Louvain modularity.
 
@@ -27364,6 +27452,8 @@ OPTIONS:
         --schema                Print graph.json's JSON Schema and exit
         --include <GLOB>        Only files matching GLOB (repeatable)
         --exclude <GLOB>        Skip files matching GLOB (repeatable)
+        --no-ignore             Also read the files that .gitignore and
+                                .sniff-rs-ignore files ignore
         --output-format <FMT>   With OUTPUT_DIR "-": json (default), md,
                                 graphml, dot, cypher or html
     -h, --help                  Print this help
@@ -27453,6 +27543,8 @@ fn run_graph(raw: &[String]) -> Result<()> {
     let mut link_files: Vec<PathBuf> = Vec::new();
     let mut exports: Vec<String> = Vec::new();
     let mut cache_dir_arg: Option<PathBuf> = None;
+    let mut no_ignore = false;
+    let mut list_files = false;
     let mut positionals: Vec<String> = Vec::new();
     let mut i = 0;
     while i < raw.len() {
@@ -27585,6 +27677,21 @@ fn run_graph(raw: &[String]) -> Result<()> {
                     }
                 }
                 "cache-dir" => cache_dir_arg = Some(PathBuf::from(value(&mut i)?)),
+                "no-ignore" => {
+                    if inline_value.is_some() {
+                        bail!("--no-ignore takes no value");
+                    }
+                    no_ignore = true;
+                }
+                // Hidden (not in --help, so not in the completions): the
+                // files the graph would read, one relative path per line,
+                // for the gitignore oracle (tools/oracles gitignore-check).
+                "list-files" => {
+                    if inline_value.is_some() {
+                        bail!("--list-files takes no value");
+                    }
+                    list_files = true;
+                }
                 "jobs" => {
                     let raw_value = value(&mut i)?;
                     jobs = Some(
@@ -27620,6 +27727,19 @@ fn run_graph(raw: &[String]) -> Result<()> {
         bail!("expected <INPUT> [OUTPUT_DIR] (see sniff-rs graph --help)");
     }
     let input = PathBuf::from(&positionals[0]);
+    if list_files {
+        // Only the walk: no output folder, no cache, no file read.
+        let mut cfg = load_graph_config(&input, config_arg.as_deref())?;
+        include.splice(0..0, std::mem::take(&mut cfg.include));
+        exclude.splice(0..0, std::mem::take(&mut cfg.exclude));
+        let ignore = !no_ignore && cfg.ignore.unwrap_or(true);
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        for rel in knowledge_graph::list_files(&input, &include, &exclude, ignore)? {
+            writeln!(out, "{rel}").context("failed to write the file list")?;
+        }
+        return Ok(());
+    }
     let output = positionals.get(1).map(PathBuf::from);
     let to_stdout = output.as_deref() == Some(Path::new("-"));
     if !to_stdout && output_format.is_some() {
@@ -27705,26 +27825,25 @@ fn run_graph(raw: &[String]) -> Result<()> {
     let patterns_fingerprint = cfg.fingerprint();
     let mut overrides = std::mem::take(&mut cfg.overrides);
     read_link_files(&link_files, &mut overrides)?;
-    let (name, files) = knowledge_graph::collect(
-        &input,
-        &knowledge_graph::CollectOptions {
-            samples,
-            include,
-            exclude,
-            progress: true,
-            jobs,
-            cache_dir,
-            patterns,
-            patterns_fingerprint,
-            people,
-            git,
-            databases,
-            geo_cell,
-            timeline,
-        },
-    )?;
+    let collect_options = knowledge_graph::CollectOptions {
+        samples,
+        include,
+        exclude,
+        progress: true,
+        jobs,
+        cache_dir,
+        patterns,
+        patterns_fingerprint,
+        people,
+        git,
+        databases,
+        geo_cell,
+        timeline,
+        ignore: !no_ignore && cfg.ignore.unwrap_or(true),
+    };
+    let (name, files) = knowledge_graph::collect(&input, &collect_options)?;
     if files.is_empty() {
-        bail!("no files found under {input:?}");
+        return Err(knowledge_graph::no_files_error(&input, &collect_options));
     }
     let kg = knowledge_graph::build_with(
         name,
@@ -27973,10 +28092,13 @@ fn default_graph_dir(input: &Path) -> Result<PathBuf> {
 /// The graph subcommands' knowledge-graph inputs: a directory (graphed
 /// in memory, the same way `sniff-rs graph` would) or a `graph.json`
 /// that `sniff-rs graph` wrote. `None` for anything else, which keeps the
-/// table-join behavior (a dictionary or a raw data file).
+/// table-join behavior (a dictionary or a raw data file). `no_ignore`
+/// (`--no-ignore`) turns off the `.gitignore` and `.sniff-rs-ignore`
+/// rules of a directory walk, as `ignore = false` in its config does.
 fn load_knowledge_graph_input(
     input: &Path,
     samples: Option<usize>,
+    no_ignore: bool,
 ) -> Result<Option<knowledge_graph::KnowledgeGraph>> {
     // The folder `sniff-rs graph` wrote (it holds a marker and a graph.json)
     // is a graph already: read it, rather than graph its own outputs.
@@ -27990,29 +28112,28 @@ fn load_knowledge_graph_input(
         let mut cfg = load_graph_config(input, None)?;
         let patterns = cfg.patterns()?;
         let patterns_fingerprint = cfg.fingerprint();
-        let (name, files) = knowledge_graph::collect(
-            input,
-            &knowledge_graph::CollectOptions {
-                samples: samples.or(cfg.samples).unwrap_or(3),
-                include: std::mem::take(&mut cfg.include),
-                exclude: std::mem::take(&mut cfg.exclude),
-                progress: false,
-                jobs: cfg.jobs,
-                cache_dir: None,
-                patterns,
-                patterns_fingerprint,
-                people: cfg.people.unwrap_or(false) || cfg.git.unwrap_or(false),
-                git: cfg.git.unwrap_or(false),
-                databases: Vec::new(),
-                geo_cell: cfg
-                    .geo
-                    .unwrap_or(false)
-                    .then_some(cfg.geo_cell.unwrap_or(0.1)),
-                timeline: cfg.timeline.unwrap_or(false),
-            },
-        )?;
+        let collect_options = knowledge_graph::CollectOptions {
+            samples: samples.or(cfg.samples).unwrap_or(3),
+            include: std::mem::take(&mut cfg.include),
+            exclude: std::mem::take(&mut cfg.exclude),
+            progress: false,
+            jobs: cfg.jobs,
+            cache_dir: None,
+            patterns,
+            patterns_fingerprint,
+            people: cfg.people.unwrap_or(false) || cfg.git.unwrap_or(false),
+            git: cfg.git.unwrap_or(false),
+            databases: Vec::new(),
+            geo_cell: cfg
+                .geo
+                .unwrap_or(false)
+                .then_some(cfg.geo_cell.unwrap_or(0.1)),
+            timeline: cfg.timeline.unwrap_or(false),
+            ignore: !no_ignore && cfg.ignore.unwrap_or(true),
+        };
+        let (name, files) = knowledge_graph::collect(input, &collect_options)?;
         if files.is_empty() {
-            bail!("no files found under {input:?}");
+            return Err(knowledge_graph::no_files_error(input, &collect_options));
         }
         eprintln!("graphed {} files under {}", files.len(), input.display());
         return Ok(Some(knowledge_graph::build_with(

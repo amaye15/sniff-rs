@@ -109,12 +109,18 @@ pub(crate) fn run_mcp(raw: &[String]) -> Result<()> {
     let mut input: Option<PathBuf> = None;
     let mut samples: Option<usize> = None;
     let mut filter = GraphFilter::default();
+    let mut no_ignore = false;
     let mut i = 0;
     while i < raw.len() {
         let arg = raw[i].as_str();
         if arg == "-h" || arg == "--help" {
             print!("{MCP_HELP_TEXT}");
             std::process::exit(0);
+        }
+        if arg == "--no-ignore" {
+            no_ignore = true;
+            i += 1;
+            continue;
         }
         if let Some(rest) = arg.strip_prefix("--") {
             let (name, inline_value) = match rest.split_once('=') {
@@ -149,7 +155,7 @@ pub(crate) fn run_mcp(raw: &[String]) -> Result<()> {
         i += 1;
     }
     let input = input.unwrap_or_else(|| default_input(std::env::var_os("CLAUDE_PROJECT_DIR")));
-    let mut server = Server::start(input, samples, filter)?;
+    let mut server = Server::start(input, samples, filter, no_ignore)?;
     eprintln!(
         "sniff-rs mcp: serving {} on standard input and output (MCP {})",
         server.input.display(),
@@ -224,6 +230,9 @@ pub(crate) struct Server {
     input: PathBuf,
     source: Source,
     samples: Option<usize>,
+    /// `--no-ignore`: a served directory is walked without its
+    /// `.gitignore` and `.sniff-rs-ignore` rules.
+    no_ignore: bool,
     /// The filter of `--relation`, `--confidence` and `--min-score`.
     filter: GraphFilter,
     /// The revision that `initialize` agreed on.
@@ -244,16 +253,17 @@ pub(crate) struct Server {
 fn spawn_load(
     input: PathBuf,
     samples: Option<usize>,
+    no_ignore: bool,
 ) -> Result<std::thread::JoinHandle<Result<KnowledgeGraph>>> {
     std::thread::Builder::new()
         .name("sniff-rs-graph".to_string())
         .stack_size(8 * 1024 * 1024)
-        .spawn(move || load_graph(&input, samples))
+        .spawn(move || load_graph(&input, samples, no_ignore))
         .context("failed to start the thread that loads the graph")
 }
 
-fn load_graph(input: &Path, samples: Option<usize>) -> Result<KnowledgeGraph> {
-    load_knowledge_graph_input(input, samples)?
+fn load_graph(input: &Path, samples: Option<usize>, no_ignore: bool) -> Result<KnowledgeGraph> {
+    load_knowledge_graph_input(input, samples, no_ignore)?
         .ok_or_else(|| anyhow!("{input:?} is no longer a directory or a graph.json"))
 }
 
@@ -279,6 +289,7 @@ impl Server {
         input: PathBuf,
         samples: Option<usize>,
         filter: GraphFilter,
+        no_ignore: bool,
     ) -> Result<Server> {
         let source = classify(&input)?;
         // The time is taken before the read, so a write that ends during
@@ -287,12 +298,13 @@ impl Server {
             Source::GraphFile { watch } => modified(watch),
             Source::DataDir { .. } => None,
         };
-        let pending = Some(spawn_load(input.clone(), samples)?);
+        let pending = Some(spawn_load(input.clone(), samples, no_ignore)?);
         let tools = tools_for(&source);
         Ok(Server {
             input,
             source,
             samples,
+            no_ignore,
             filter,
             session: None,
             pending,
@@ -734,7 +746,7 @@ impl Server {
             let now = modified(watch);
             if self.graph.is_err() || now != self.read_at {
                 self.read_at = now;
-                self.graph = load_graph(&self.input, self.samples)
+                self.graph = load_graph(&self.input, self.samples, self.no_ignore)
                     .map(Arc::new)
                     .map_err(|e| format!("the graph could not be loaded: {e:?}"));
             }
@@ -967,7 +979,7 @@ impl Server {
         if let Some(handle) = self.pending.take() {
             self.graph = joined(handle.join());
         }
-        let handle = spawn_load(self.input.clone(), self.samples).map_err(fail)?;
+        let handle = spawn_load(self.input.clone(), self.samples, self.no_ignore).map_err(fail)?;
         match joined(handle.join()) {
             Ok(kg) => {
                 let files = kg

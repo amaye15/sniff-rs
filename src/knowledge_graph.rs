@@ -143,6 +143,9 @@ pub(crate) struct CollectOptions {
     pub(crate) geo_cell: Option<f64>,
     /// Read when files are dated, as days (`--timeline`).
     pub(crate) timeline: bool,
+    /// Honour `.gitignore` and `.sniff-rs-ignore` files (off with
+    /// `--no-ignore` or `[graph] ignore = false`).
+    pub(crate) ignore: bool,
 }
 
 /// Formats whose columns are fixed by the format itself rather than
@@ -193,30 +196,77 @@ fn skipped_by_name(root: &Path, path: &Path) -> bool {
     })
 }
 
-/// Every file under `input` (or `input` itself), read for the graph.
-/// Returns the input's display name and one `KgFile` per file, in
-/// sorted path order.
-pub(crate) fn collect(input: &Path, opts: &CollectOptions) -> Result<(String, Vec<KgFile>)> {
-    let (root, paths): (PathBuf, Vec<PathBuf>) = if input.is_dir() {
+/// The files of `input` that the graph reads, in walk (sorted path)
+/// order, the root their paths are relative to, and how many files and
+/// folders the ignore rules skipped.
+fn select_paths(
+    input: &Path,
+    include: &[String],
+    exclude: &[String],
+    ignore: bool,
+) -> Result<(PathBuf, Vec<PathBuf>, usize)> {
+    if input.is_dir() {
         let mut files = Vec::new();
-        collect_files_sorted(input, input, &mut files, &opts.exclude)?;
+        let mut rules = ignore.then(|| ignore_rules::IgnoreRules::for_input(input));
+        walk_files_sorted(input, input, &mut files, exclude, &mut rules)?;
         let files = files
             .into_iter()
             .filter(|p| {
-                file_selected(input, p, &opts.include, &opts.exclude)
+                file_selected(input, p, include, exclude)
                     && !skipped_by_name(input, p)
                     && !looks_like_own_output(p)
             })
             .collect();
-        (input.to_path_buf(), files)
+        Ok((
+            input.to_path_buf(),
+            files,
+            rules.map_or(0, |r| r.skipped),
+        ))
     } else if input.is_file() {
-        (
+        Ok((
             input.parent().map(Path::to_path_buf).unwrap_or_default(),
             vec![input.to_path_buf()],
-        )
+            0,
+        ))
     } else {
         bail!("{input:?} doesn't exist");
+    }
+}
+
+/// `sniff-rs graph --list-files`: the relative paths (with `/`) of the
+/// files the graph would read, in walk order.
+pub(crate) fn list_files(
+    input: &Path,
+    include: &[String],
+    exclude: &[String],
+    ignore: bool,
+) -> Result<Vec<String>> {
+    let (root, paths, _) = select_paths(input, include, exclude, ignore)?;
+    Ok(paths.iter().map(|p| display_rel(&root, p)).collect())
+}
+
+/// The error for a folder with no file to graph. When the ignore rules
+/// skipped files, it says so and names `--no-ignore`.
+pub(crate) fn no_files_error(input: &Path, opts: &CollectOptions) -> Error {
+    let skipped = if opts.ignore && input.is_dir() {
+        select_paths(input, &opts.include, &opts.exclude, true).map_or(0, |(_, _, n)| n)
+    } else {
+        0
     };
+    if skipped > 0 {
+        anyhow!(
+            "no files found under {input:?}: the .gitignore and .sniff-rs-ignore rules skip {skipped} file(s) and folder(s) there (--no-ignore reads them)"
+        )
+    } else {
+        anyhow!("no files found under {input:?}")
+    }
+}
+
+/// Every file under `input` (or `input` itself), read for the graph.
+/// Returns the input's display name and one `KgFile` per file, in
+/// sorted path order.
+pub(crate) fn collect(input: &Path, opts: &CollectOptions) -> Result<(String, Vec<KgFile>)> {
+    let (root, paths, _) = select_paths(input, &opts.include, &opts.exclude, opts.ignore)?;
     let known = Arc::new(
         KnownFiles::new(
             paths
@@ -5603,6 +5653,7 @@ pub(crate) fn probe_places_and_days(
         databases: Vec::new(),
         geo_cell: cell,
         timeline,
+        ignore: false,
     };
     let known = Arc::new(KnownFiles::new(std::iter::empty::<&str>()));
     let file = read_one(Path::new(""), path, &opts, &known);
@@ -12147,6 +12198,8 @@ pub(crate) mod config {
         pub(crate) geo: Option<bool>,
         pub(crate) timeline: Option<bool>,
         pub(crate) geo_cell: Option<f64>,
+        /// `ignore = false`: do not read `.gitignore` and `.sniff-rs-ignore`.
+        pub(crate) ignore: Option<bool>,
         pub(crate) resolution: Option<f64>,
         pub(crate) samples: Option<usize>,
         pub(crate) jobs: Option<usize>,
@@ -12278,6 +12331,7 @@ pub(crate) mod config {
                     "geo",
                     "timeline",
                     "geo_cell",
+                    "ignore",
                     "resolution",
                     "samples",
                     "jobs",
@@ -12285,6 +12339,12 @@ pub(crate) mod config {
                 "[graph]",
                 origin,
             )?;
+            if let Some(c) = g.get("ignore") {
+                cfg.ignore = Some(
+                    c.as_bool()
+                        .ok_or_else(|| anyhow!("{origin}: [graph] ignore must be true or false"))?,
+                );
+            }
             cfg.include = strings(g.get("include"), "[graph] include", origin)?;
             cfg.exclude = strings(g.get("exclude"), "[graph] exclude", origin)?;
             if let Some(f) = g.get("folders") {
