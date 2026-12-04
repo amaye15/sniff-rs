@@ -112,6 +112,33 @@ printf 'build/\n*.log\n' > ./data/.sniff-rs-ignore
 sniff-rs graph ./data/ --no-ignore        # every file, ignore files or not
 ```
 
+**Keep it up to date.** A second run reads only what changed. Each file's
+result is kept in `OUTPUT_DIR/.sniff-rs-cache`, with the words of its text
+that could name a file. A run reads a file again when its size or modified
+time changed. It scans a file again for references only when a new file
+has a name that the text holds, and a removed file needs no scan. The run
+prints `cache: R reused, S re-scanned for new names, N read`. The links,
+the communities and the report are made again from the whole graph each
+time. Each output file is written to a temporary name and then renamed,
+so a reader (`sniff-rs mcp`, an editor) never sees half of `graph.json`.
+
+```bash
+sniff-rs graph ./data/ --watch           # build again after each change; Ctrl-C stops
+sniff-rs graph hook install ./data/      # build again after each git commit, merge, checkout
+sniff-rs graph hook uninstall ./data/
+```
+
+`--watch` looks at the folder every 2 seconds (`--interval SECS`), with
+the walk and ignore rules of the build. It builds again when a file is
+added, changed or removed, once the listing holds still for one interval.
+The output folder is not watched, and a failed build does not stop the
+watch. `graph hook install` adds a marked block to the `post-commit`,
+`post-merge` and `post-checkout` hooks of the repository (found with `git
+rev-parse --git-path hooks`, so `core.hooksPath` applies). The block runs
+`sniff-rs graph DIR OUT` in the background with `nohup`, so git does not
+wait, and writes its output to `OUT/hook.log`. `sniff-rs` must be on the
+PATH of git. `--dry-run` shows what would change.
+
 **Add what you know.** Write links as JSON and hand them in, or put rules
 in `.sniff-rs.toml` (custom identifier patterns, aliases, links to add or
 reject, entities to ignore):
@@ -151,6 +178,12 @@ input. `sniff-rs graph --help` lists every option.
 | 50,000 files, 1 million links | 18 s | 12 s | 1.0 GB |
 | 100,000 tables in 1,000 SQLite files | 11 s | 10 s | 0.9 GB |
 | A question on the 50,000-file `graph.json` (317 MB) | | 2-3 s | 0.5 GB |
+
+After one file is added to the 50,000, a run reads that file only: the
+reading takes as long as in a warm run (3.6 s on a busy machine, against
+27.7 s when every file was read again). The links, the communities and
+the report are made again over the whole graph, and that is most of the
+time of such a run.
 
 A table-level input (one database with 10,000 tables) answers `explain`,
 `path` and `rank` in 1.5 s. A column name held by more than 512 tables is

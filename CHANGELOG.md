@@ -7,6 +7,56 @@ All notable changes to sniff-rs are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- `sniff-rs graph` reads again only what changed. Before, every cache key
+  held a hash of every file name in the input, so one added, removed or
+  renamed file read every file again. Now each cache entry keeps the
+  hashes of the words that its text could use to name a file (at most
+  8,192), and the names that those words found. A run reads a file again
+  when its path, size or modified time changed. It scans a file again only
+  when a new file has a name whose last word is one of its words (or the
+  entry has too many words to keep, and the names changed). A removed
+  file needs no scan: its references are dropped. A content hash for
+  `duplicate_of` is added to an entry without a read of the content.
+  - A run with the cache prints one more line to stderr:
+    `cache: R reused, S re-scanned for new names, N read`.
+  - A file that a reader looks for beside its input (the `-wal` log of a
+    SQLite database, the `.dbt` or `.fpt` memo file of a dBASE table) and
+    every file in a Delta Lake or Iceberg table folder are part of the
+    cache entry now. Before, a change to them (other than a new or removed
+    name) did not read the input again, so a cached run could keep an old
+    result.
+  - The cache format is 8. An older cache is read again, never misread. An
+    entry starts with a checksum line, so a damaged entry is read again.
+  - The links, the communities and the report are made from the whole
+    graph each time, as before.
+- `sniff-rs graph DIR OUT --watch [--interval SECS]`: build, then look at
+  the input every 2 seconds (0.5 to 3600), with the walk and ignore rules
+  of the build, and build again with the cache when a file was added,
+  changed or removed and the listing then held still for one interval.
+  Each build prints one line (the time, the files changed, the cache line,
+  the node and link counts, the time it took). A failed build prints its
+  error, and the watch goes on. The output folder is not watched. Ctrl-C
+  stops it. Not with OUTPUT_DIR `-`.
+- `sniff-rs graph hook install|uninstall [DIR] [OUT] [--dry-run]`: a marked
+  block (`# sniff-rs:begin` ... `# sniff-rs:end`) in the `post-commit`,
+  `post-merge` and `post-checkout` hooks that runs `sniff-rs graph DIR OUT`
+  in the background with `nohup` (output in `OUT/hook.log`). The hooks
+  folder comes from `git rev-parse --git-path hooks`, so `core.hooksPath`
+  and linked worktrees apply. A missing hook is made; an existing shell
+  hook gets the block at its end; a hook that is not a shell script is
+  refused. `post-checkout` runs only after a branch checkout. The block
+  runs `sniff-rs` by name; when it is not on the PATH, it writes one line
+  to `OUT/hook.log`. It never makes git fail. `uninstall` removes the block
+  and deletes a hook that held nothing else. A folder named `hook` is
+  graphed as `./hook`. The block makes OUT before the first build, so
+  `sniff-rs graph` (and `graph merge`) now also write into a folder that
+  holds only a file named `hook.log`.
+- `sniff-rs graph` and `graph merge` write each output file (`graph.json`,
+  `GRAPH_REPORT.md`, `unlinked.json`, the exports, the notes of the
+  Obsidian vault, the marker file) to a temporary name in the same folder
+  (`.sniff-rs-tmp-<process id>-<name>`) and rename it. A reader never sees
+  half a file. A run removes such temporary files that a stopped run left
+  (those of its own process, and those that nothing wrote for 10 minutes).
 - `sniff-rs graph` skips the files that `.gitignore` files ignore, as git
   does (gitignore(5)). It reads each `.gitignore` in the input. When the
   input is in a git work tree, it also reads each `.gitignore` above the
