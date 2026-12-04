@@ -49,6 +49,10 @@ Pitfalls:
 - The full build compiles in about 10 s. A clean `cargo test` also
   compiles the dev-dependency oracles (`arrow`, `parquet`, and others),
   which takes several minutes.
+- Graph runs honour the `.gitignore` files and `.git/info/exclude` of
+  this repository, because `tests/fixtures` is inside its work tree. A
+  local `info/exclude` rule that matches a fixture changes graph test
+  and compare results on that machine.
 
 ## Source layout
 
@@ -84,6 +88,8 @@ Pitfalls:
     - `code_facts` finds imports, reads and writes in code.
     - `people_facts`, `git_history`, `live_db` (`--db`), `sql_ddl`,
       `sqlite_writer` and `regex_lite` read the other graph sources.
+    - `ignore_rules` reads the `.gitignore`, `info/exclude` and
+      `.sniff-rs-ignore` rules for the graph walk.
   - **Assistants:** `mcp_server` holds `sniff-rs mcp`: the line reader,
     the MCP revisions, the tools and their schemas.
     `agent_files` holds `sniff-rs agent`: the paths of each assistant
@@ -97,7 +103,7 @@ Pitfalls:
     `SNIFF_FUZZ_SEED`, `SNIFF_FUZZ_REPLAY` and the other variables in
     `docs/history/34-graph-parser-fuzzing.md` control a run.
 - `tests/integration.rs` runs the compiled binary against
-  `tests/fixtures/` (749 entries).
+  `tests/fixtures/` (750 entries).
 - `tools/` holds standalone Rust crates that are not part of the sniff-rs
   build, each with its own `Cargo.toml` and `[workspace]`:
   - `tools/xtask` holds the verification helpers `compare`, `sweep` and
@@ -271,3 +277,4 @@ The full list is in `docs/history/32-known-limitations-roadmap.md`.
 | `34-graph-parser-fuzzing.md` | The fuzz harness of the graph-era parsers, findings and fixes (phase 0c) |
 | `35-mcp-server.md` | `sniff-rs mcp`: protocol revisions, tools, the `mcp-check` oracle (phase 1a) |
 | `36-agent-files.md` | `sniff-rs agent`: the files of each assistant, the docs checked, the `agent-files` oracle (phase 1b) |
+| `37-graph-ignore-files.md` | The graph walk honours `.gitignore` and `.sniff-rs-ignore`; the `gitignore-check` oracle (phase 2) |
