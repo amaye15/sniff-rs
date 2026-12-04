@@ -22102,7 +22102,10 @@ fn agent_init_writes_each_assistants_files_and_a_second_run_changes_nothing() {
     let p = env.project();
     let plain = serde_json::json!({"command": "sniff-rs", "args": ["mcp"]});
     let typed = serde_json::json!({"type": "stdio", "command": "sniff-rs", "args": ["mcp"]});
-    assert_eq!(read_json(&p.join(".mcp.json"))["mcpServers"]["sniff-rs"], plain);
+    assert_eq!(
+        read_json(&p.join(".mcp.json"))["mcpServers"]["sniff-rs"],
+        plain
+    );
     assert_eq!(
         read_json(&p.join(".cursor/mcp.json"))["mcpServers"]["sniff-rs"],
         typed
@@ -22111,7 +22114,10 @@ fn agent_init_writes_each_assistants_files_and_a_second_run_changes_nothing() {
         read_json(&p.join(".gemini/settings.json"))["mcpServers"]["sniff-rs"],
         plain
     );
-    assert_eq!(read_json(&p.join(".vscode/mcp.json"))["servers"]["sniff-rs"], typed);
+    assert_eq!(
+        read_json(&p.join(".vscode/mcp.json"))["servers"]["sniff-rs"],
+        typed
+    );
     assert_eq!(
         std::fs::read_to_string(p.join(".mcp.json")).unwrap(),
         "{\n  \"mcpServers\": {\n    \"sniff-rs\": {\n      \"command\": \"sniff-rs\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}\n"
@@ -22176,7 +22182,10 @@ fn agent_install_changes_only_the_assistants_that_are_installed() {
         String::from_utf8_lossy(&out.stderr)
     );
     let (devin, devin_file) = if cfg!(windows) {
-        ("AppData/Roaming/devin", "AppData/Roaming/devin/mcp_config.json")
+        (
+            "AppData/Roaming/devin",
+            "AppData/Roaming/devin/mcp_config.json",
+        )
     } else {
         (".config/devin", ".config/devin/mcp_config.json")
     };
@@ -22242,7 +22251,12 @@ fn agent_dry_run_writes_nothing_and_prints_the_same_lines() {
     std::fs::create_dir(env.home().join(".gemini")).unwrap();
     env.write(&env.project().join("AGENTS.md"), b"# Agents\n");
     env.write(&env.home().join(".gemini/settings.json"), b"{\"a\": 1}");
-    for args in [&["init"][..], &["install"], &["init", "--uninstall"], &["install", "--uninstall"]] {
+    for args in [
+        &["init"][..],
+        &["install"],
+        &["init", "--uninstall"],
+        &["install", "--uninstall"],
+    ] {
         let before = env.tree();
         let mut dry: Vec<&str> = args.to_vec();
         dry.push("--dry-run");
@@ -22351,7 +22365,10 @@ fn agent_uninstall_keeps_an_edited_skill_and_still_removes_an_edited_block() {
         lines.contains(&"kept      .claude/skills/sniff-rs/SKILL.md (edited by you)".to_string()),
         "{lines:?}"
     );
-    assert!(lines.contains(&"removed   AGENTS.md".to_string()), "{lines:?}");
+    assert!(
+        lines.contains(&"removed   AGENTS.md".to_string()),
+        "{lines:?}"
+    );
     assert_eq!(std::fs::read(&skill).unwrap(), b"my own words\n");
     assert!(!agents.exists() && !p.join(".mcp.json").exists());
 }
@@ -22391,7 +22408,9 @@ fn agent_refuses_a_foreign_mcp_servers_table_in_the_codex_config() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stdout_lines(&out),
-        ["skipped   ~/.codex/config.toml (line 1 already defines [mcp_servers.sniff-rs] outside the sniff-rs block)"]
+        [
+            "skipped   ~/.codex/config.toml (line 1 already defines [mcp_servers.sniff-rs] outside the sniff-rs block)"
+        ]
     );
     assert_eq!(std::fs::read(&cfg).unwrap(), foreign);
 }
@@ -22466,7 +22485,10 @@ fn agent_install_registers_the_claude_server_through_the_claude_program() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(calls_text(), "mcp add --scope user sniff-rs -- sniff-rs mcp \n");
+    assert_eq!(
+        calls_text(),
+        "mcp add --scope user sniff-rs -- sniff-rs mcp \n"
+    );
     // The entry is there now, so claude is not started again.
     let out = env.run(&["install", "--assistant", "claude"]);
     assert_eq!(

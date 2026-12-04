@@ -2283,10 +2283,18 @@ const AGENT_JSON_TOKENS: &[&[u8]] = &[
 #[test]
 fn fuzz_agent_json() {
     let seeds = vec![
-        s("{\"mcpServers\": {\"db\": {\"command\": \"pg\", \"args\": [\"--ro\"]}}, \"theme\": \"Dark\"}\n"),
-        s("{\n    \"servers\": {\"x\": {\"type\": \"stdio\", \"command\": \"x\"}},\n    \"inputs\": []\n}"),
-        s("{\r\n\t\"a\": [1, 2.5, -0, 1e3, true, null, \"\\u00e9\"],\r\n\t\"b\": {\"c\": {}}\r\n}\r\n"),
-        s("\u{feff}{\"mcpServers\": {\"sniff-rs\": {\"command\": \"/opt/sniff-rs\", \"args\": [\"mcp\"]}}}"),
+        s(
+            "{\"mcpServers\": {\"db\": {\"command\": \"pg\", \"args\": [\"--ro\"]}}, \"theme\": \"Dark\"}\n",
+        ),
+        s(
+            "{\n    \"servers\": {\"x\": {\"type\": \"stdio\", \"command\": \"x\"}},\n    \"inputs\": []\n}",
+        ),
+        s(
+            "{\r\n\t\"a\": [1, 2.5, -0, 1e3, true, null, \"\\u00e9\"],\r\n\t\"b\": {\"c\": {}}\r\n}\r\n",
+        ),
+        s(
+            "\u{feff}{\"mcpServers\": {\"sniff-rs\": {\"command\": \"/opt/sniff-rs\", \"args\": [\"mcp\"]}}}",
+        ),
         s("{\"mcpServers\": {\"sniff-rs\": {\"command\": \"other\"}}, \"x\": 1}"),
         s("{\n  // a comment\n  \"mcpServers\": {},\n}\n"),
         s("  \n"),
@@ -2370,24 +2378,28 @@ fn fuzz_agent_markdown_block() {
         s("```\nan open fence\n"),
         s(""),
     ];
-    fuzz("agent_markdown_block", &seeds, AGENT_MD_TOKENS, true, |input| {
-        let _ = agent::md_uninstall(Some(input));
-        let Ok(Change::Write(new)) = agent::md_install(Some(input)) else {
-            return;
-        };
-        assert_eq!(
-            agent::md_install(Some(&new)).unwrap(),
-            Change::Unchanged,
-            "a second install changed the file"
-        );
-        let back = agent::md_uninstall(Some(&new)).expect("the uninstall refused our own file");
-        let had_block = std::str::from_utf8(input)
-            .unwrap()
-            .contains("sniff-rs:");
-        if !had_block {
-            assert_eq!(back, expected_after_block_round_trip(input));
-        }
-    });
+    fuzz(
+        "agent_markdown_block",
+        &seeds,
+        AGENT_MD_TOKENS,
+        true,
+        |input| {
+            let _ = agent::md_uninstall(Some(input));
+            let Ok(Change::Write(new)) = agent::md_install(Some(input)) else {
+                return;
+            };
+            assert_eq!(
+                agent::md_install(Some(&new)).unwrap(),
+                Change::Unchanged,
+                "a second install changed the file"
+            );
+            let back = agent::md_uninstall(Some(&new)).expect("the uninstall refused our own file");
+            let had_block = std::str::from_utf8(input).unwrap().contains("sniff-rs:");
+            if !had_block {
+                assert_eq!(back, expected_after_block_round_trip(input));
+            }
+        },
+    );
 }
 
 const AGENT_TOML_TOKENS: &[&[u8]] = &[
@@ -2419,43 +2431,56 @@ const AGENT_TOML_TOKENS: &[&[u8]] = &[
 #[test]
 fn fuzz_agent_toml_block() {
     let seeds = vec![
-        s("model = \"o3\"  # mine\n\n[mcp_servers.docs]\ncommand = \"docs\"\nargs = [\n  \"a\", # one\n]\n"),
-        s("a.b = \"x\\\"y\"\n'c d' = 'lit'\ne = \"\"\"\ntwo \"\" quotes\"\"\"\nf = '''x''''\n[t.\"u.v\"]\nw = 1979-05-27 07:32:00Z\n[[arr]]\ng = { h = [1, {i = 2}] }\n"),
-        s("# sniff-rs:begin\n[mcp_servers.sniff-rs]\ncommand = \"/opt/sniff-rs\"\nargs = [\"mcp\"]\n# sniff-rs:end\n"),
+        s(
+            "model = \"o3\"  # mine\n\n[mcp_servers.docs]\ncommand = \"docs\"\nargs = [\n  \"a\", # one\n]\n",
+        ),
+        s(
+            "a.b = \"x\\\"y\"\n'c d' = 'lit'\ne = \"\"\"\ntwo \"\" quotes\"\"\"\nf = '''x''''\n[t.\"u.v\"]\nw = 1979-05-27 07:32:00Z\n[[arr]]\ng = { h = [1, {i = 2}] }\n",
+        ),
+        s(
+            "# sniff-rs:begin\n[mcp_servers.sniff-rs]\ncommand = \"/opt/sniff-rs\"\nargs = [\"mcp\"]\n# sniff-rs:end\n",
+        ),
         s("x = \"\"\"\n# sniff-rs:begin\n\"\"\"\r\n"),
         s("[mcp_servers]\n\"sniff-rs\" = { command = \"x\" }\n"),
         s("no_newline = true"),
         s(""),
     ];
-    fuzz("agent_toml_block", &seeds, AGENT_TOML_TOKENS, true, |input| {
-        let _ = agent::toml_uninstall(Some(input));
-        let Ok(Change::Write(new)) = agent::toml_install(Some(input)) else {
-            return;
-        };
-        let text = std::str::from_utf8(&new).unwrap();
-        let scan = agent::toml_scan(text).expect("the editor wrote TOML that does not scan");
-        assert!(
-            scan.statements.iter().any(|st| st.kind
-                == agent::TomlStmtKind::Table(vec![
-                    "mcp_servers".to_string(),
-                    "sniff-rs".to_string()
-                ])),
-            "no [mcp_servers.sniff-rs] after install"
-        );
-        assert_eq!(
-            agent::toml_install(Some(&new)).unwrap(),
-            Change::Unchanged,
-            "a second install changed the file"
-        );
-        let back = agent::toml_uninstall(Some(&new)).expect("the uninstall refused our own file");
-        let had_block = !agent::toml_scan(std::str::from_utf8(input).unwrap())
-            .unwrap()
-            .markers
-            .is_empty();
-        if !had_block {
-            assert_eq!(back, expected_after_block_round_trip(input));
-        }
-    });
+    fuzz(
+        "agent_toml_block",
+        &seeds,
+        AGENT_TOML_TOKENS,
+        true,
+        |input| {
+            let _ = agent::toml_uninstall(Some(input));
+            let Ok(Change::Write(new)) = agent::toml_install(Some(input)) else {
+                return;
+            };
+            let text = std::str::from_utf8(&new).unwrap();
+            let scan = agent::toml_scan(text).expect("the editor wrote TOML that does not scan");
+            assert!(
+                scan.statements.iter().any(|st| st.kind
+                    == agent::TomlStmtKind::Table(vec![
+                        "mcp_servers".to_string(),
+                        "sniff-rs".to_string()
+                    ])),
+                "no [mcp_servers.sniff-rs] after install"
+            );
+            assert_eq!(
+                agent::toml_install(Some(&new)).unwrap(),
+                Change::Unchanged,
+                "a second install changed the file"
+            );
+            let back =
+                agent::toml_uninstall(Some(&new)).expect("the uninstall refused our own file");
+            let had_block = !agent::toml_scan(std::str::from_utf8(input).unwrap())
+                .unwrap()
+                .markers
+                .is_empty();
+            if !had_block {
+                assert_eq!(back, expected_after_block_round_trip(input));
+            }
+        },
+    );
 }
 
 #[test]

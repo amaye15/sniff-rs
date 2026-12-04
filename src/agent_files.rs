@@ -79,10 +79,7 @@ pub(crate) fn server_entry(with_type: bool) -> Value {
         m.insert("type".to_string(), Value::from("stdio"));
     }
     m.insert("command".to_string(), Value::from(NAME));
-    m.insert(
-        "args".to_string(),
-        Value::Array(vec![Value::from("mcp")]),
-    );
+    m.insert("args".to_string(), Value::Array(vec![Value::from("mcp")]));
     Value::Object(m)
 }
 
@@ -447,9 +444,7 @@ fn line_text<'a>(text: &'a str, starts: &[usize], i: usize) -> &'a str {
 
 /// The one block: the line of the begin marker and the line of the end
 /// marker. Any other count, or an end before the begin, is refused.
-fn find_block(
-    markers: &[(usize, Marker)],
-) -> std::result::Result<Option<(usize, usize)>, String> {
+fn find_block(markers: &[(usize, Marker)]) -> std::result::Result<Option<(usize, usize)>, String> {
     let begins: Vec<usize> = markers
         .iter()
         .filter(|(_, m)| *m == Marker::Begin)
@@ -535,10 +530,7 @@ fn block_install(
 
 /// Removes the block and the blank line before it. A file that holds
 /// nothing else is removed.
-fn block_uninstall(
-    text: &str,
-    markers: &[(usize, Marker)],
-) -> std::result::Result<Change, String> {
+fn block_uninstall(text: &str, markers: &[(usize, Marker)]) -> std::result::Result<Change, String> {
     let Some((b, e)) = find_block(markers)? else {
         return Ok(Change::Unchanged);
     };
@@ -883,10 +875,13 @@ impl<'a> TomlScanner<'a> {
     }
 
     /// The closing delimiter of a multi-line string at `pos`: a run of
-    /// three to five quotes (up to two belong to the string). `None` when
-    /// the run is shorter.
+    /// three to five quotes (up to two belong to the string). A shorter run
+    /// is content, and the result is `false`.
     fn ml_close(&mut self, quote: u8, out: &mut String) -> std::result::Result<bool, String> {
-        let run = self.b[self.pos..].iter().take_while(|&&c| c == quote).count();
+        let run = self.b[self.pos..]
+            .iter()
+            .take_while(|&&c| c == quote)
+            .count();
         if run < 3 {
             for _ in 0..run {
                 out.push(quote as char);
@@ -1138,7 +1133,9 @@ fn toml_conflict(scan: &TomlScan, block: Option<(usize, usize)>) -> Option<Strin
             TomlStmtKind::Table(p) | TomlStmtKind::ArrayTable(p) | TomlStmtKind::Pair(p, _)
                 if p.len() >= 2 && p[..2] == ours =>
             {
-                format!("line {n} already defines [mcp_servers.sniff-rs] outside the sniff-rs block")
+                format!(
+                    "line {n} already defines [mcp_servers.sniff-rs] outside the sniff-rs block"
+                )
             }
             TomlStmtKind::Pair(p, _) if p.len() == 1 && p[0] == "mcp_servers" => format!(
                 "line {n} sets mcp_servers to a value, so a [mcp_servers.sniff-rs] table cannot be added"
@@ -1261,7 +1258,9 @@ impl Places {
     fn from_env() -> Result<Places> {
         let home = home_dir()?;
         let claude_config = env_path("CLAUDE_CONFIG_DIR");
-        let claude_dir = claude_config.clone().unwrap_or_else(|| home.join(".claude"));
+        let claude_dir = claude_config
+            .clone()
+            .unwrap_or_else(|| home.join(".claude"));
         let claude_json = claude_config
             .unwrap_or_else(|| home.clone())
             .join(".claude.json");
@@ -1270,7 +1269,8 @@ impl Places {
             .unwrap_or_else(|| home.clone())
             .join(".gemini");
         #[cfg(windows)]
-        let config_home = env_path("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"));
+        let config_home =
+            env_path("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"));
         #[cfg(not(windows))]
         let config_home = env_path("XDG_CONFIG_HOME")
             .filter(|p| p.is_absolute())
@@ -1327,9 +1327,14 @@ struct Target {
 enum Step {
     File(Target),
     /// The Claude Code user-scope server, through the `claude` program.
-    ClaudeServer { claude_json: PathBuf },
+    ClaudeServer {
+        claude_json: PathBuf,
+    },
     /// Nothing to write; the line says why or what to do.
-    Note { target: String, note: String },
+    Note {
+        target: String,
+        note: String,
+    },
 }
 
 /// `rel` under `dir`, with `/` in `rel` for each separator.
@@ -1649,23 +1654,25 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     name.push(format!(".sniff-rs-tmp{}", std::process::id()));
     let tmp = dir.join(name);
     let _ = fs::remove_file(&tmp);
-    let written = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        if let Ok(m) = fs::metadata(path) {
-            fs::set_permissions(&tmp, m.permissions())?;
-        }
-        fs::rename(&tmp, path)
-    })();
+    let written = write_and_rename(&tmp, path, bytes);
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     written
+}
+
+fn write_and_rename(tmp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    if let Ok(m) = fs::metadata(path) {
+        fs::set_permissions(tmp, m.permissions())?;
+    }
+    fs::rename(tmp, path)
 }
 
 /// Removes the directories above `path` that are empty now, up to `base`.
@@ -1699,7 +1706,10 @@ fn apply_file(ctx: &Ctx, t: &Target) -> Vec<Line> {
                     &mut s,
                     &[(NAME.to_string(), entry.clone())].into_iter().collect(),
                 );
-                format!("{r}; add {} under \"{container}\" by hand", &s[1..s.len() - 1])
+                format!(
+                    "{r}; add {} under \"{container}\" by hand",
+                    &s[1..s.len() - 1]
+                )
             }),
         (Kind::Json { container, .. }, true) => {
             let backup_bytes = match fs::symlink_metadata(&backup) {
@@ -1811,9 +1821,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-const CLAUDE_ADD: [&str; 8] = [
-    "mcp", "add", "--scope", "user", NAME, "--", NAME, "mcp",
-];
+const CLAUDE_ADD: [&str; 8] = ["mcp", "add", "--scope", "user", NAME, "--", NAME, "mcp"];
 const CLAUDE_REMOVE: [&str; 5] = ["mcp", "remove", NAME, "--scope", "user"];
 
 /// The user-scope entry of our server in Claude Code's `.claude.json`
@@ -1940,6 +1948,12 @@ fn parse_options(raw: &[String]) -> Result<Option<Options>> {
     let mut i = 1;
     while i < raw.len() {
         let arg = raw[i].as_str();
+        if let Some(list) = arg.strip_prefix("--assistant=") {
+            parse_assistants(list, &mut o.assistants)?;
+            o.named = true;
+            i += 1;
+            continue;
+        }
         match arg {
             "-h" | "--help" => return Ok(None),
             "--dry-run" if action != Action::Print => o.dry_run = true,
@@ -1950,10 +1964,6 @@ fn parse_options(raw: &[String]) -> Result<Option<Options>> {
                     .get(i)
                     .ok_or_else(|| anyhow!("--assistant requires a value"))?;
                 parse_assistants(v, &mut o.assistants)?;
-                o.named = true;
-            }
-            _ if arg.starts_with("--assistant=") => {
-                parse_assistants(&arg["--assistant=".len()..], &mut o.assistants)?;
                 o.named = true;
             }
             _ if arg.starts_with('-') && arg != "-" => {
@@ -1982,7 +1992,11 @@ pub(crate) fn run_agent(raw: &[String]) -> Result<()> {
     };
     let (steps, ctx) = match o.action {
         Action::Print => {
-            let one = if o.named { o.assistants.first().copied() } else { None };
+            let one = if o.named {
+                o.assistants.first().copied()
+            } else {
+                None
+            };
             print!("{}", printed(one));
             return Ok(());
         }
@@ -2055,10 +2069,23 @@ mod tests {
     fn the_instruction_text_is_short_and_has_every_part() {
         assert!(BODY.lines().count() < 60, "{}", BODY.lines().count());
         for word in [
-            "report", "search", "explain", "neighbors", "path", "subgraph",
-            "communities", "rank", "profile_file", "rebuild", "sniff-rs graph .",
-            "sniff-rs search", "sniff-rs explain", "--output-format json",
-            "evidence", "INFERRED", "AMBIGUOUS",
+            "report",
+            "search",
+            "explain",
+            "neighbors",
+            "path",
+            "subgraph",
+            "communities",
+            "rank",
+            "profile_file",
+            "rebuild",
+            "sniff-rs graph .",
+            "sniff-rs search",
+            "sniff-rs explain",
+            "--output-format json",
+            "evidence",
+            "INFERRED",
+            "AMBIGUOUS",
         ] {
             assert!(BODY.contains(word), "{word}");
         }
@@ -2111,7 +2138,9 @@ mod tests {
             b"\xff\xfe{}",
         ] {
             assert!(json_install(Some(bad), "servers", &entry).is_err());
-            assert!(json_uninstall(Some(bad), None, "servers").is_err() || bad == b"{\"servers\": []}");
+            assert!(
+                json_uninstall(Some(bad), None, "servers").is_err() || bad == b"{\"servers\": []}"
+            );
         }
         let users = br#"{"servers": {"sniff-rs": {"type": "stdio", "command": "/opt/bin/sniff-rs", "args": ["mcp", "/data"], "env": {"A": "1"}}}}"#;
         assert_eq!(
@@ -2151,7 +2180,11 @@ mod tests {
     #[test]
     fn markdown_block_appends_replaces_and_comes_out_byte_for_byte() {
         for old in ["", "# Notes\n", "# Notes\r\n\r\nText\r\n", "a\n\n\n"] {
-            let o = if old.is_empty() { None } else { Some(old.as_bytes()) };
+            let o = if old.is_empty() {
+                None
+            } else {
+                Some(old.as_bytes())
+            };
             let Change::Write(new) = md_install(o).unwrap() else {
                 panic!()
             };
@@ -2172,7 +2205,10 @@ mod tests {
         let new = s(&md_install(Some(old.as_bytes())).unwrap());
         assert!(new.starts_with("top\n\n<!-- sniff-rs:begin -->\n## sniff-rs\n"));
         assert!(new.ends_with("<!-- sniff-rs:end -->\nafter\n"));
-        assert_eq!(s(&md_uninstall(Some(new.as_bytes())).unwrap()), "top\nafter\n");
+        assert_eq!(
+            s(&md_uninstall(Some(new.as_bytes())).unwrap()),
+            "top\nafter\n"
+        );
     }
 
     #[test]
@@ -2208,13 +2244,28 @@ mod tests {
         assert_eq!(s(&toml_uninstall(Some(&new)).unwrap()), old);
         // A user's absolute path in our block stays.
         let edited = text.replace("command = \"sniff-rs\"", "command = '/opt/bin/sniff-rs'");
-        assert_eq!(toml_install(Some(edited.as_bytes())).unwrap(), Change::Unchanged);
+        assert_eq!(
+            toml_install(Some(edited.as_bytes())).unwrap(),
+            Change::Unchanged
+        );
         for (bad, why) in [
-            ("[mcp_servers.sniff-rs]\ncommand = \"x\"\n", "already defines"),
-            ("[mcp_servers]\n\"sniff-rs\" = { command = \"x\" }\n", "already defines"),
+            (
+                "[mcp_servers.sniff-rs]\ncommand = \"x\"\n",
+                "already defines",
+            ),
+            (
+                "[mcp_servers]\n\"sniff-rs\" = { command = \"x\" }\n",
+                "already defines",
+            ),
             ("mcp_servers.sniff-rs.command = \"x\"\n", "already defines"),
-            ("[ mcp_servers . 'sniff-rs' . env ]\nA = \"1\"\n", "already defines"),
-            ("mcp_servers = { a = { command = \"x\" } }\n", "sets mcp_servers"),
+            (
+                "[ mcp_servers . 'sniff-rs' . env ]\nA = \"1\"\n",
+                "already defines",
+            ),
+            (
+                "mcp_servers = { a = { command = \"x\" } }\n",
+                "sets mcp_servers",
+            ),
             ("[[mcp_servers]]\n", "array of tables"),
             ("x = \"\"\"\nunclosed\n", "does not read as TOML"),
             ("x = [1, 2\n", "does not read as TOML"),
@@ -2265,7 +2316,10 @@ w = true
             kinds[3],
             &TomlStmtKind::Pair(vec!["f".into()], TomlVal::Str("x'".into()))
         );
-        assert_eq!(kinds[6], &TomlStmtKind::Table(vec!["t".into(), "u.v".into()]));
+        assert_eq!(
+            kinds[6],
+            &TomlStmtKind::Table(vec!["t".into(), "u.v".into()])
+        );
         assert_eq!(
             kinds[7],
             &TomlStmtKind::Pair(vec!["t".into(), "u.v".into(), "w".into()], TomlVal::Other)
@@ -2288,9 +2342,15 @@ w = true
     #[test]
     fn the_options_parse_and_sort_the_assistants() {
         let raw = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let o = parse_options(&raw(&["init", "d", "--assistant", "vscode,claude", "--dry-run"]))
-            .unwrap()
-            .unwrap();
+        let o = parse_options(&raw(&[
+            "init",
+            "d",
+            "--assistant",
+            "vscode,claude",
+            "--dry-run",
+        ]))
+        .unwrap()
+        .unwrap();
         assert_eq!(o.assistants, [Assistant::Claude, Assistant::Vscode]);
         assert_eq!(o.dir.as_deref(), Some("d"));
         assert!(o.dry_run && !o.uninstall);
@@ -2306,7 +2366,11 @@ w = true
 
     #[test]
     fn runs_sniff_rs_reads_the_file_name() {
-        for yes in ["sniff-rs", "/usr/local/bin/sniff-rs", r"C:\bin\sniff-rs.exe"] {
+        for yes in [
+            "sniff-rs",
+            "/usr/local/bin/sniff-rs",
+            r"C:\bin\sniff-rs.exe",
+        ] {
             assert!(runs_sniff_rs(yes), "{yes}");
         }
         for no in ["sniff", "sniff-rs-dev", "/x/sniff-rs/other", ""] {
