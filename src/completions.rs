@@ -16,7 +16,11 @@ const COMMANDS: &[(&str, &str)] = &[
     ("graph merge", GRAPH_MERGE_HELP_TEXT),
     ("completions", COMPLETIONS_HELP_TEXT),
     ("mcp", MCP_HELP_TEXT),
+    ("agent", AGENT_HELP_TEXT),
 ];
+
+/// Subcommands whose second word is an action from a fixed list.
+const ACTIONS: &[(&str, &[&str])] = &[("agent", &["init", "install", "print"])];
 
 pub(super) const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
@@ -135,6 +139,7 @@ fn values_for(words: &str, flag: &str) -> Vec<String> {
             .into_iter()
             .map(str::to_string)
             .collect(),
+        "--assistant" => v(&["claude", "cursor", "codex", "gemini", "vscode", "windsurf"]),
         _ => Vec::new(),
     }
 }
@@ -243,6 +248,15 @@ fn bash(cmds: &[Command]) -> String {
     s.push_str(
         "        COMPREPLY=( $(compgen -W \"merge\" -- \"$cur\") $(compgen -f -- \"$cur\") )\n",
     );
+    for (cmd, actions) in ACTIONS {
+        s.push_str(&format!(
+            "    elif [[ \"$cmd\" == {cmd} && $COMP_CWORD -eq 2 ]]; then\n"
+        ));
+        s.push_str(&format!(
+            "        COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") )\n",
+            actions.join(" ")
+        ));
+    }
     s.push_str("    else\n");
     s.push_str("        COMPREPLY=( $(compgen -f -- \"$cur\") )\n");
     s.push_str("    fi\n");
@@ -312,6 +326,14 @@ fn zsh(cmds: &[Command]) -> String {
             };
             s.push_str(&format!("                {spec} \\\n"));
         }
+        // The first word after `sniff-rs` is the subcommand, so the
+        // action is the second argument.
+        if let Some((_, actions)) = ACTIONS.iter().find(|(w, _)| *w == c.words) {
+            s.push_str(&format!(
+                "                '2:action:({})' \\\n",
+                actions.join(" ")
+            ));
+        }
         s.push_str("                '*:file:_files'\n            ;;\n");
     }
     s.push_str("    esac\n}\n");
@@ -335,6 +357,12 @@ fn fish(cmds: &[Command]) -> String {
         ));
     }
     s.push_str("complete -c sniff-rs -n '__fish_seen_subcommand_from graph' -a merge -d 'one graph from several'\n");
+    for (cmd, actions) in ACTIONS {
+        s.push_str(&format!(
+            "complete -c sniff-rs -n '__fish_seen_subcommand_from {cmd}; and not __fish_seen_subcommand_from {0}' -a '{0}'\n",
+            actions.join(" ")
+        ));
+    }
     for c in cmds {
         let cond = if c.words.is_empty() {
             format!("-n 'not __fish_seen_subcommand_from {}'", subs.join(" "))
@@ -427,6 +455,23 @@ fn powershell(cmds: &[Command]) -> String {
     s.push_str("        $flags[$cmd] | Where-Object { $_ -like \"$wordToComplete*\" } | ForEach-Object {\n");
     s.push_str("            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)\n");
     s.push_str("        }\n");
+    // `sniff-rs agent <TAB>` (two words and an empty one) or
+    // `sniff-rs agent in<TAB>`: the action, before the subcommand branch.
+    for (cmd, actions) in ACTIONS {
+        s.push_str(&format!(
+            "    }} elseif ($cmd -eq '{cmd}' -and (($words.Count -eq 2 -and $wordToComplete -eq '') -or ($words.Count -eq 3 -and $wordToComplete -ne ''))) {{\n"
+        ));
+        s.push_str(&format!(
+            "        @({}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n",
+            actions
+                .iter()
+                .map(|a| format!("'{a}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        s.push_str("            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)\n");
+        s.push_str("        }\n");
+    }
     s.push_str("    } elseif ($words.Count -le 2) {\n");
     s.push_str(
         "        $subs | Where-Object { $_ -like \"$wordToComplete*\" } | ForEach-Object {\n",

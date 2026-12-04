@@ -482,6 +482,8 @@ USAGE:
     sniff-rs completions <SHELL>                    a completion script for bash, zsh, fish or powershell
     sniff-rs mcp [INPUT]                            an MCP server: the graph queries as tools for an
                                                     AI assistant (see `sniff-rs mcp --help`)
+    sniff-rs agent init|install|print               set up AI assistants to use the MCP server
+                                                    (see `sniff-rs agent --help`)
 
     If INPUT_PATH is a directory, every file under it (recursively) that
     sniff-rs can identify on its own is profiled, one output per input
@@ -20530,6 +20532,8 @@ pub fn run() -> Result<()> {
         run_completions(&raw[1..])
     } else if raw.first().map(String::as_str) == Some("mcp") {
         mcp_server::run_mcp(&raw[1..])
+    } else if raw.first().map(String::as_str) == Some("agent") {
+        agent_files::run_agent(&raw[1..])
     } else {
         run_main(&raw)
     };
@@ -20602,6 +20606,68 @@ OPTIONS:
                                 any, unless a call names its own filter
         --min-score <X>         Only links scoring at least X, unless a call
                                 names its own filter
+    -h, --help                  Print this help
+"#;
+
+// --- `sniff-rs agent`: write the MCP server and the instructions into the
+// configuration of AI assistants. See docs/history/36-agent-files.md.
+mod agent_files;
+
+const AGENT_HELP_TEXT: &str = r#"sniff-rs agent - set up AI assistants to use sniff-rs (MCP server and instructions)
+
+USAGE:
+    sniff-rs agent init [DIR] [OPTIONS]
+    sniff-rs agent install [OPTIONS]
+    sniff-rs agent print [--assistant NAME]
+
+    `init` writes into a project (DIR, default: the current directory).
+    `install` writes into your own configuration in the home directory
+    (HOME; USERPROFILE on Windows), for each assistant whose
+    configuration directory exists. `print` shows the instruction text.
+    Nothing is written in any other way.
+
+    Each assistant gets the MCP server `sniff-rs` (the command
+    `sniff-rs mcp`) and the instruction text:
+
+      assistant  init (project)                     install (home)
+      claude     .mcp.json                          ~/.claude/skills/sniff-rs/SKILL.md,
+                 .claude/skills/sniff-rs/SKILL.md   and runs: claude mcp add --scope user
+                                                    sniff-rs -- sniff-rs mcp
+      cursor     .cursor/mcp.json                   ~/.cursor/mcp.json
+                 .cursor/rules/sniff-rs.mdc
+      codex      a block in AGENTS.md               a block in ~/.codex/config.toml
+      gemini     .gemini/settings.json              ~/.gemini/settings.json
+                 a block in GEMINI.md
+      vscode     .vscode/mcp.json, a block in       none: prints a `code --add-mcp`
+                 .github/copilot-instructions.md    command to run
+      windsurf   none                               ~/.config/devin/mcp_config.json
+                                                    (Windows: %APPDATA%\devin\)
+
+    CLAUDE_CONFIG_DIR, CODEX_HOME, GEMINI_CLI_HOME and XDG_CONFIG_HOME
+    move these places as each assistant's documentation says.
+
+    It prints one line for each file: created, updated, unchanged,
+    removed, kept (a file of ours that you edited) or skipped (with the
+    reason). A second run prints unchanged. A JSON file gets only the
+    "sniff-rs" key, and the other keys stay in their order; a file with
+    comments is not changed (the line shows the entry to add by hand).
+    Before it rewrites a JSON file, it keeps a copy as
+    <FILE>.sniff-rs-backup. Markdown and TOML text goes between
+    `sniff-rs:begin` and `sniff-rs:end` marker lines. `init` does not
+    follow a symbolic link. The exit status is 1 when a file was not
+    changed because of a problem.
+
+    A file or directory literally named "agent" needs a "./" prefix to be
+    profiled instead of triggering this subcommand.
+
+OPTIONS:
+        --assistant <LIST>      Only these assistants, comma-separated:
+                                claude, cursor, codex, gemini, vscode,
+                                windsurf (default: all). print takes one
+        --dry-run               Print the lines, and write nothing
+        --uninstall             Remove what init or install wrote: the
+                                "sniff-rs" keys, the marked blocks, and our
+                                own files that you did not edit
     -h, --help                  Print this help
 "#;
 
