@@ -291,11 +291,17 @@ The parts:
   in 4-space form with another server and a `1.50`; a one-line
   `.cursor/mcp.json` with two servers; an `AGENTS.md` with a begin marker
   inside a code fence; a `.gemini/settings.json` with a byte order mark,
-  tabs and CRLF; a CRLF `GEMINI.md`; a `.vscode/mcp.json` with `inputs`.
-  Then `install` for every assistant, with a seeded `~/.cursor/mcp.json`,
-  a Codex config with comments, an array over several lines and a begin
-  marker inside a multi-line string, a one-line `~/.gemini/settings.json`,
-  another skill in `~/.claude/skills`, and a `.claude.json`.
+  tabs and CRLF; a CRLF `GEMINI.md`; a `.vscode/mcp.json` with `inputs`;
+  an edited `SKILL.md`; a Cursor rule with other text and an older
+  backup next to it. Then `install` for every assistant, with a seeded
+  `~/.cursor/mcp.json`, a Codex config with comments, an array over
+  several lines and a begin marker inside a multi-line string, a one-line
+  `~/.gemini/settings.json`, the `SKILL.md` text of an older version,
+  another skill in `~/.claude/skills`, and a `.claude.json`. For our own
+  files, the check expects the note of the line (`old copy in ...`, or
+  `an older copy stays in ...`), the backup bytes (the seed, or the older
+  backup as it was), the `removed ... (old copy kept in ...)` line of the
+  uninstall, and the backup still there after it.
 - **Refusals** (exit status 1, a `skipped` line, the file byte for byte,
   no backup): JSONC with a comment, JSONC with trailing commas, a
   `mcpServers` that is a list; a Codex config with `[mcp_servers.sniff-rs]`,
@@ -344,6 +350,11 @@ Results:
   or not JSON; Markdown 67; TOML 20).
 - **`--break`** (every entry expected with `args = ["mcp", "--break"]`):
   **484 problems, exit status 1.**
+- After the backup of our own files (the planner's decision): **6,219
+  checks, 0 problems** (the fixed scenario now 141 checks).
+  `--break`: 484 problems, exit status 1. The binary from before this
+  change fails 8 of the new checks (no note, no backup, and folders left
+  behind by the uninstall), so the new part of the check can fail too.
 
 One bug showed while the property of the Markdown fuzz target was being
 written, before any run: a replaced block took CRLF whenever the file held
@@ -359,7 +370,7 @@ marker.
   byte order mark and CRLF, Markdown append and replace and round trip,
   unbalanced and fenced markers, an open fence, the TOML block and its 9
   refusals, the TOML scanner on every string form, the option parser).
-- `tests/integration.rs`: 13 tests that run the binary with a cleared
+- `tests/integration.rs`: 15 tests that run the binary with a cleared
   environment (`HOME`, `USERPROFILE` and `PATH` are scratch folders):
   `init` for every assistant and a second run; `init DIR` for one
   assistant; `install` with only some configuration folders; the
@@ -370,7 +381,11 @@ marker.
   a foreign `[mcp_servers.sniff-rs]` refused; `claude` not on `PATH`; on
   Unix, the stand-in `claude` (a dry run starts nothing, add, a second run,
   remove, a foreign entry refused, `CLAUDE_CONFIG_DIR` with an absolute
-  path); on Unix, symbolic links refused by `init`; `print`.
+  path); on Unix, symbolic links refused by `init`; `print`; an edited
+  `SKILL.md` backed up and then replaced, a second run `unchanged`, an
+  older backup not replaced, the dry run with the same line, and the
+  backup left by the uninstall; the same rule for `install` and for the
+  Cursor rule.
 - `src/fuzz_tests.rs`: `fuzz_agent_json`, `fuzz_agent_markdown_block`,
   `fuzz_agent_toml_block` and `agent_editors_survive_huge_and_deep_inputs`.
 
@@ -420,6 +435,16 @@ lines.
   -D warnings` are clean; its 90 tests pass (3 new).
 - `xtask features`: 39 features checked, 0 with problems.
 - `xtask sweep` of the final binary: 3,774 runs, 0 problems.
+- After the backup of our own files: `cargo +nightly test --release
+  --no-fail-fast` gives 954 unit tests (16 ignored) and 927 integration
+  tests, all passing; `cargo test --release --no-default-features
+  --no-fail-fast` gives 632 unit tests (13 ignored) and 364 integration
+  tests, all passing, with no warning; `cargo +nightly fmt --check` and
+  the CI lint are clean; `tools/oracles` fmt and clippy are clean and its
+  90 tests pass;
+  `xtask compare` of the `main` binary and the rebuilt full binary: 3,715
+  runs, 0 differ. The completion scripts are the same as before this
+  change (the help text changed only outside its `OPTIONS:` section).
 
 ## Output of the existing commands
 
