@@ -21483,6 +21483,7 @@ thread_local! {
 /// changes what the input reads as (a SQLite write-ahead log, a dBASE
 /// memo file), whether or not the file is there. The graph's cache
 /// keeps these paths, so a change to one reads the input again.
+#[cfg(any(feature = "sqlite", feature = "dbase"))]
 pub(crate) fn note_side_file(path: &Path) {
     SIDE_FILES.with(|s| {
         if let Some(v) = s.borrow_mut().as_mut() {

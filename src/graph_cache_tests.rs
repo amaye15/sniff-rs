@@ -93,7 +93,7 @@ pub(crate) struct FuzzTarget {
     dir: Scratch,
     entry: PathBuf,
     /// The file as a run with no cache reads it.
-    cold: String,
+    cold: JsonValue,
     /// A good entry, and entries with a good checksum that the reader
     /// must still refuse.
     pub(crate) seeds: Vec<Vec<u8>>,
@@ -128,7 +128,7 @@ impl FuzzTarget {
         );
         let cold = {
             let (_, files, _) = collect_with_stats(&dir.input(), &options(None)).unwrap();
-            file_to_json(&files[0]).to_string()
+            file_to_json(&files[0])
         };
         assert_eq!(counts(dir.check()), (0, 0, 1));
         let entry = dir.0.join("cache").join(cache_entry_name("a.csv"));
@@ -186,7 +186,7 @@ impl FuzzTarget {
         let (_, files, _) =
             collect_with_stats(&self.dir.input(), &options(Some(self.dir.0.join("cache"))))
                 .unwrap();
-        files.len() == 1 && file_to_json(&files[0]).to_string() == self.cold
+        files.len() == 1 && file_to_json(&files[0]) == self.cold
     }
 }
 

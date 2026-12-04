@@ -366,12 +366,10 @@ fn install(dir: &Path, out: Option<&Path>, dry_run: bool) -> Result<()> {
         None => default_graph_dir(dir)?,
     };
     // As sniff-rs graph does it: a folder it did not write is refused.
-    if out_abs.exists() {
-        if !out_abs.is_dir() || !knowledge_graph::may_write_into(&out_abs)? {
-            bail!(
-                "{out_abs:?} already exists and wasn't written by sniff-rs graph - name a new or empty folder for OUT"
-            );
-        }
+    if out_abs.exists() && (!out_abs.is_dir() || !knowledge_graph::may_write_into(&out_abs)?) {
+        bail!(
+            "{out_abs:?} already exists and wasn't written by sniff-rs graph - name a new or empty folder for OUT"
+        );
     }
     let (d, o) = (block_path(&dir_abs)?, block_path(&out_abs)?);
     // Every hook is checked before any is changed.
