@@ -17,6 +17,7 @@ Subcommands:
 | `sniff-rs graph <DIR>` | Knowledge graph of a folder: `graph.json`, `GRAPH_REPORT.md`, exports, Obsidian vault; `graph merge` |
 | `sniff-rs search/neighbors/subgraph/communities` | Query a knowledge graph |
 | `sniff-rs mcp [INPUT]` | A read-only MCP server on stdin and stdout: the graph queries as tools for AI assistants (MCP 2024-11-05 to 2026-07-28) |
+| `sniff-rs agent init/install/print` | Write the MCP server entry and the instruction text into a project, the home configuration, or stdout |
 | `sniff-rs completions <shell>` | Shell completion scripts |
 
 The design rule behind most of the code: trust the values, not what a file
@@ -85,6 +86,8 @@ Pitfalls:
       `sqlite_writer` and `regex_lite` read the other graph sources.
   - **Assistants:** `mcp_server` holds `sniff-rs mcp`: the line reader,
     the MCP revisions, the tools and their schemas.
+    `agent_files` holds `sniff-rs agent`: the paths of each assistant
+    and the JSON, Markdown-block and TOML-block editors.
   - **Shared:** `json_support` holds `Value`, the parser and `json!`.
     `completions` holds the shell completions.
   - **Unit tests:** `tests.rs` and `*_tests.rs`. Many modules also keep a
@@ -120,7 +123,9 @@ Pitfalls:
 2. **No `unsafe`.**
 3. **No network and no model.** The only outside programs are the ones a
    flag names: `--load-into` (sqlite3/duckdb/psql/mysql), `--db`
-   (psql/mysql) and `--git` (git).
+   (psql/mysql) and `--git` (git). The one exception is
+   `sniff-rs agent install`, which the user runs to change their home
+   configuration: it runs `claude mcp add` and `claude mcp remove`.
 4. **Every optional format is a Cargo feature:**
    - Gate the reader with `#[cfg(feature = "x")]`.
    - Add a `#[cfg(not(feature = "x"))]` stub that says "rebuild with
@@ -265,3 +270,4 @@ The full list is in `docs/history/32-known-limitations-roadmap.md`.
 | `33-no-python.md` | Replacing every Python script with Rust (phase 0d) |
 | `34-graph-parser-fuzzing.md` | The fuzz harness of the graph-era parsers, findings and fixes (phase 0c) |
 | `35-mcp-server.md` | `sniff-rs mcp`: protocol revisions, tools, the `mcp-check` oracle (phase 1a) |
+| `36-agent-files.md` | `sniff-rs agent`: the files of each assistant, the docs checked, the `agent-files` oracle (phase 1b) |
