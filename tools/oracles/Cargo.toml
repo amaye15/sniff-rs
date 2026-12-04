@@ -67,5 +67,10 @@ merman-core = { version = "0.11", default-features = false, features = ["diagram
 # The official Rust MCP SDK, as the client of `mcp-check`.
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-child-process"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time"] }
+# `agent-files`: the TOML, YAML front matter and Markdown readers that judge
+# what `sniff-rs agent init|install` writes.
+toml = "1"
+serde_yaml_ng = "0.10"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [workspace]

@@ -1,6 +1,7 @@
 //! Independent checks and generators for sniff-rs. See README.md.
 
 mod address_vectors;
+mod agent_files_check;
 mod audio_check;
 mod audio_fixtures;
 mod cjk_check;
@@ -215,6 +216,11 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "mcp-check",
         mcp_check::run,
         "[DIR...]   sniff-rs mcp against rmcp (the official MCP SDK), jsonschema and the CLI",
+    ),
+    (
+        "agent-files",
+        agent_files_check::run,
+        "[--seeds N] [--seed S] [PATH...]   sniff-rs agent init|install against serde_json, toml, serde_yaml_ng, pulldown-cmark",
     ),
 ];
 

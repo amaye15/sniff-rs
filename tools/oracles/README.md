@@ -127,6 +127,7 @@ $O columns-check --seeds 40
 $O queries-check --queries 40
 $O git-check --repos 25 --break      # exit status 1: the check can fail
 $O mcp-check                         # sniff-rs mcp, in every MCP revision
+$O agent-files --seeds 300           # sniff-rs agent init|install, scratch home only
 ```
 
 Some checks run a helper program from the sniff-rs crate. Build the examples
@@ -155,6 +156,7 @@ first: `cargo +nightly build --release --examples`.
 | `doc-text-check` | the text read from RTF, ODT, DOCX and EPUB | LibreOffice's own text export | LibreOffice (`soffice`), `--example doc_text` |
 | `live-db-check` | `--db` tables and declared joins | the catalogs of real PostgreSQL and MySQL servers | the two servers (see above), `psql`, `mysql` |
 | `mcp-check` | `sniff-rs mcp` in each MCP revision: tools, schemas, results, errors, raw lines | `rmcp` (the official MCP SDK) as the client, `jsonschema`, the CLI's own output | nothing |
+| `agent-files` | `sniff-rs agent init` and `install`: each written file, key order, a second run, `--dry-run`, `--uninstall` byte for byte, refusals | `serde_json` (`preserve_order`), `toml`, `serde_yaml_ng`, `pulldown-cmark`, the editing rules of the spec | nothing (`codex` and `gemini` when installed) |
 
 Notes:
 
@@ -196,6 +198,26 @@ Notes:
   from 2025-11-25 on). A raw-line part writes lines to the child's stdin
   with no SDK between. `--break` runs the CLI side of `communities` with
   `--top 1`.
+- `agent-files` runs every command with a cleared environment: `HOME` and
+  `USERPROFILE` are a scratch folder, and `PATH` is a scratch folder with
+  no real `claude`, `codex` or `gemini` (on Unix it holds a stand-in
+  `claude` that records its arguments). It never touches the real home
+  directory. Its parts: a scenario with every assistant and seeded files
+  (other servers and keys; 4-space, one-line, tab, CRLF and BOM JSON;
+  a Codex config with comments and a marker inside a multi-line string;
+  a marker inside a Markdown code fence), the refusals (JSONC, foreign or
+  inline `mcp_servers` tables, unbalanced markers, an open fence, Latin-1),
+  `--seeds N` generated JSON, TOML and Markdown seeds, and real files
+  (positional paths, default: the repository's own Markdown, JSON and TOML
+  files). For each case it checks the written files, that a second run
+  changes nothing, that `--dry-run` changes nothing and prints the lines of
+  the real run, and that `--uninstall` gives each seed back byte for byte.
+  The parsers also decide which files sniff-rs must accept: a JSON object
+  that `serde_json` reads, a TOML file that `toml` reads (with no
+  `mcp_servers` of its own), and a Markdown file whose appended block
+  CommonMark reads as HTML outside code. When `codex` or `gemini` is
+  installed, it runs `codex mcp list` or `gemini mcp list` with the
+  scratch home. `--break` expects `args = ["mcp", "--break"]`.
 - `images-check` writes its pictures with `image_fixtures::smooth_image`, a
   picture generator of the same kind as the old NumPy one, so the numbers of
   the `copies` part differ in detail from the old numbers.
