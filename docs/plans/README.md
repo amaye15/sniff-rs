@@ -103,6 +103,8 @@ anywhere, and every tool and oracle is Rust. Then read your spec.
   (Found in 0c.)
 - The default fuzz suite runs with a 2 s time budget for each call in
   CI's debug build. Watch for timing failures on slow runners. (Found in
-  0c.)
+  0c.) In 1a, `fuzz_image_metadata_jpeg` went over the budget twice
+  (2.1 s and 2.4 s) on a machine with a load average of 100 to 200; it
+  passed alone (0.7 to 1.0 s) and on CI.
 - `actions/checkout@v4` runs on Node.js 20, which GitHub deprecated.
   Move the workflows to a version that uses Node.js 24. (Found in 0c.)

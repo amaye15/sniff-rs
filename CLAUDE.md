@@ -16,6 +16,7 @@ Subcommands:
 | `sniff-rs explain/path/rank` | Query the join graph of a dictionary, or the knowledge graph of a folder |
 | `sniff-rs graph <DIR>` | Knowledge graph of a folder: `graph.json`, `GRAPH_REPORT.md`, exports, Obsidian vault; `graph merge` |
 | `sniff-rs search/neighbors/subgraph/communities` | Query a knowledge graph |
+| `sniff-rs mcp [INPUT]` | A read-only MCP server on stdin and stdout: the graph queries as tools for AI assistants (MCP 2024-11-05 to 2026-07-28) |
 | `sniff-rs completions <shell>` | Shell completion scripts |
 
 The design rule behind most of the code: trust the values, not what a file
@@ -82,6 +83,8 @@ Pitfalls:
     - `code_facts` finds imports, reads and writes in code.
     - `people_facts`, `git_history`, `live_db` (`--db`), `sql_ddl`,
       `sqlite_writer` and `regex_lite` read the other graph sources.
+  - **Assistants:** `mcp_server` holds `sniff-rs mcp`: the line reader,
+    the MCP revisions, the tools and their schemas.
   - **Shared:** `json_support` holds `Value`, the parser and `json!`.
     `completions` holds the shell completions.
   - **Unit tests:** `tests.rs` and `*_tests.rs`. Many modules also keep a
@@ -261,3 +264,4 @@ The full list is in `docs/history/32-known-limitations-roadmap.md`.
 | `32-known-limitations-roadmap.md` | Full known-limitations list |
 | `33-no-python.md` | Replacing every Python script with Rust (phase 0d) |
 | `34-graph-parser-fuzzing.md` | The fuzz harness of the graph-era parsers, findings and fixes (phase 0c) |
+| `35-mcp-server.md` | `sniff-rs mcp`: protocol revisions, tools, the `mcp-check` oracle (phase 1a) |
