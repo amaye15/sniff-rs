@@ -119,8 +119,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .to_string_lossy()
         .to_string();
     let mut cli = Cli::new(&opts.bin);
-    for input in &inputs {
-        let queries = queries_for(input, &mut cli, &opts, &outside_file)?;
+    for (i, input) in inputs.iter().enumerate() {
+        let queries = match queries_for(input, &mut cli, &opts, &outside_file) {
+            Ok(q) => q,
+            // A folder from the command line that is too small to ask
+            // about is skipped; the committed inputs must work.
+            Err(e) if i >= 3 => {
+                println!("{}: skipped: {e}", short(&input.path));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         for rev in REVISIONS {
             let label = format!("{} @ {rev}", short(&input.path));
             let r = runtime.block_on(check_session(input, rev, &queries, &mut cli, &opts));

@@ -909,7 +909,10 @@ impl Server {
             .chain(std::iter::once(samples.to_string()))
             .collect();
         let mut cli = Args::parse_from(&argv).map_err(fail)?;
-        cli.input_path = real;
+        // The check above ran on the canonical path. The read takes the
+        // path as given (joined to INPUT), so the names in the dictionary
+        // and in an error are the ones `sniff-rs INPUT/PATH -` prints.
+        cli.input_path = joined;
         match read_single_file(&cli, false).map_err(fail)? {
             SingleFile::Archive { .. } => Err(format!(
                 "{given:?} is an archive of several files; profile_file reads one file (`sniff-rs FILE - --output-format json` profiles the whole archive as one dataset)"
