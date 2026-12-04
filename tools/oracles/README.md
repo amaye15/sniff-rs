@@ -193,8 +193,10 @@ Notes:
   `.sniff-rs-ignore`. sniff-rs must agree with git; where the `ignore`
   crate disagrees with git, git is right, and the check prints the first
   such cases. For a subfolder input that git ignores (git lists nothing in
-  it, sniff-rs walks the folder it is given), the `ignore` crate is the
-  reference. With real trees (`DIR...`), the git set is every tracked or
+  it, sniff-rs walks the folder it is given), git runs on one more copy, in
+  which a `!/NAME/` line at the end of the parent's `.gitignore`
+  re-includes each folder on the path to the input. With real trees
+  (`DIR...`), the git set is every tracked or
   untracked file, less the tracked files that the rules ignore.
   `--break` removes the trailing `/` of every pattern that git sees.
 - `images-check` leaves out the JPEG files that `jpeg-encoder` writes with a

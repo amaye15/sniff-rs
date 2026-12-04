@@ -35,8 +35,10 @@
 //!
 //! A subfolder that git ignores (itself, or by a folder above it): git lists
 //! nothing in it, but sniff-rs walks the folder it is given and applies the
-//! rules below it. The `ignore` crate does the same, so it is the reference
-//! for those inputs; the check counts them apart.
+//! rules below it. For those inputs the git reference runs on one more copy,
+//! in which a `!/NAME/` line at the end of the parent's `.gitignore`
+//! re-includes each folder on the path to the input. The line matches that
+//! folder only, so the rules of every path inside the input stay the same.
 //!
 //! With DIR the check reads real trees. The git set is every file that git
 //! tracks or would list as untracked, less the tracked files that the rules
@@ -175,7 +177,7 @@ impl Stats {
             "summary: the ignore crate differs from git in {} comparisons ({} errors it reported)",
             self.crate_disagreements, self.crate_errors
         );
-        for e in self.crate_examples.iter().take(40) {
+        for e in &self.crate_examples {
             println!("{e}");
         }
     }
@@ -192,7 +194,7 @@ impl Stats {
             return;
         }
         self.crate_disagreements += 1;
-        if self.crate_examples.len() < 40 {
+        if self.crate_examples.len() < 200 {
             let only_git: Vec<&String> = git.difference(krate).take(4).collect();
             let only_crate: Vec<&String> = krate.difference(git).take(4).collect();
             self.crate_examples.push(format!(
@@ -285,7 +287,9 @@ fn crate_walk(root: &Path) -> (BTreeSet<String>, usize) {
         .git_ignore(true)
         .git_exclude(true)
         .git_global(false)
-        .require_git(false)
+        // Every tree is a git repository. With `require_git` on, the crate
+        // also stops the rules above a nested repository at its root.
+        .require_git(true)
         .follow_links(false)
         .filter_entry(|e| e.file_name() != ".git")
         .build();
@@ -536,10 +540,8 @@ fn render(pieces: &[Piece], raw: bool) -> String {
         match p {
             Piece::Glob(g) => out.push_str(g),
             Piece::Lit(c) => {
-                let trailing_space = *c == ' '
-                    && pieces[i..]
-                        .iter()
-                        .all(|q| matches!(q, Piece::Lit(' ')));
+                let trailing_space =
+                    *c == ' ' && pieces[i..].iter().all(|q| matches!(q, Piece::Lit(' ')));
                 if !raw
                     && (matches!(c, '*' | '?' | '[' | '\\')
                         || (i == 0 && matches!(c, '#' | '!'))
@@ -746,19 +748,20 @@ fn gen_pattern(
                 comps
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| if i == k { "*".to_string() } else { e(c, i == 0) })
+                    .map(|(i, c)| {
+                        if i == k {
+                            "*".to_string()
+                        } else {
+                            e(c, i == 0)
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join("/")
             } else {
                 format!("*/{}", e(base, false))
             }
         }
-        10 | 11 => weird(
-            rng,
-            &e(base, true),
-            &e(&other_base, false),
-            &e(&rel, true),
-        ),
+        10 | 11 => weird(rng, &e(base, true), &e(&other_base, false), &e(&rel, true)),
         12 => invalid(rng, &e(base, true)),
         13 => garbage(rng),
         _ => {
@@ -954,7 +957,13 @@ fn write_tree(t: &Tree, root: &Path, reference: bool, broken: bool) -> Result<()
     for f in &t.files {
         write(&root.join(f), b"x\n")?;
     }
-    let fix = |b: Vec<u8>| if reference && broken { break_dir_only(&b) } else { b };
+    let fix = |b: Vec<u8>| {
+        if reference && broken {
+            break_dir_only(&b)
+        } else {
+            b
+        }
+    };
     let mut folders: BTreeSet<&String> = t.gitignore.keys().collect();
     folders.extend(t.sniff.keys());
     for d in folders {
@@ -985,9 +994,28 @@ fn write_tree(t: &Tree, root: &Path, reference: bool, broken: bool) -> Result<()
     Ok(())
 }
 
+/// Appends `!/NAME/` to the `.gitignore` of the parent of each folder on
+/// the path to `sub`: the parent's file is the deepest one that can match
+/// the folder, and its last line wins, so git walks the folder again. The
+/// line is anchored and matches that folder only, so no path inside `sub`
+/// changes.
+fn reinclude(root: &Path, sub: &str) -> Result<(), String> {
+    let parts: Vec<&str> = sub.split('/').collect();
+    for k in 0..parts.len() {
+        let file = root.join(parts[..k].join("/")).join(".gitignore");
+        let mut bytes = fs::read(&file).unwrap_or_default();
+        bytes.extend_from_slice(format!("\n!/{}/\n", esc(parts[k], false)).as_bytes());
+        write(&file, &bytes)?;
+    }
+    Ok(())
+}
+
 /// The ignore files of a tree, for a report.
 fn show_files(t: &Tree) -> String {
     let mut s = String::new();
+    for n in &t.nested {
+        s.push_str(&format!("    nested repository: {n:?}\n"));
+    }
     for (kind, map) in [
         (".gitignore", &t.gitignore),
         (".sniff-rs-ignore", &t.sniff),
@@ -1069,16 +1097,35 @@ fn generated_tree(
         let sniff_sub: BTreeSet<String> = sniff_walk(bin, &orig.join(&s))?.into_iter().collect();
         let (crate_sub, errors) = crate_walk(&refd.join(&s));
         stats.crate_errors += errors;
-        let crate_sub = walk_filter(&refd.join(&s), crate_sub);
+        let crate_sub: BTreeSet<String> = walk_filter(&refd.join(&s), crate_sub)
+            .into_iter()
+            .filter(|p| !extra.contains(&join(&s, p)))
+            .collect();
         let ignored_input = git(&refd, &["check-ignore", "-q", "--", &s])?.0 == 0;
         let sub_label = format!("tree {seed} subfolder {s:?}");
         if ignored_input {
+            // git lists nothing in an ignored folder. The git reference
+            // for "walk the input, apply the rules below it" is a copy in
+            // which each folder on the path to the input is re-included.
             stats.ignored_inputs += 1;
-            sub_note = format!(", subfolder ignored by git: {} files", crate_sub.len());
-            if !same(&sub_label, "the ignore crate", &crate_sub, &sniff_sub) {
+            let refb = base.join("refb");
+            write_tree(&t, &refb, true, broken)?;
+            reinclude(&refb, &s)?;
+            let git_sub: BTreeSet<String> = walk_filter(&refb, git_untracked(&refb)?)
+                .into_iter()
+                .filter(|p| !extra.contains(p))
+                .filter_map(|p| p.strip_prefix(&prefix).map(str::to_string))
+                .collect();
+            stats.cases += 1;
+            stats.files += git_sub.len();
+            sub_note = format!(
+                ", subfolder ignored by git: {} files once re-included",
+                git_sub.len()
+            );
+            if !same(&sub_label, "git", &git_sub, &sniff_sub) {
                 ok = false;
-                print!("{}", show_files(&t));
             }
+            stats.crate_vs_git(&sub_label, &git_sub, &crate_sub, &show_files(&t));
         } else {
             let git_sub: BTreeSet<String> = git_set
                 .iter()
@@ -1111,6 +1158,84 @@ fn generated_tree(
 // The pattern phase
 // ---------------------------------------------------------------------------
 
+/// The files of the probe folder of the pattern phase.
+const PROBE_FILES: &[&str] = &[
+    "t\tab",
+    "v\x0bv",
+    "f\x0cf",
+    "r\rr",
+    "é.txt",
+    "ab.txt",
+    "trail ",
+    "tab\t",
+    "#hash",
+    "!bang",
+    "star*",
+    "brack[x]",
+    "brackx",
+    "back\\slash",
+    "{a,b}",
+    "q/xa/b/y",
+    "q/xa/b2",
+    "q/xy",
+    "q/y",
+];
+
+/// Fixed root `.gitignore` files, one for each rule that the history doc
+/// states (docs/history/37-graph-ignore-files.md).
+fn probes() -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = [
+        // [:space:] is tab, line feed, carriage return and space.
+        "probe/v[[:space:]]v\nprobe/f[[:space:]]f\nprobe/r[[:space:]]r\nprobe/t[[:space:]]ab\n",
+        "[[:cntrl:]]*\n",
+        // A `**` right after the literal start of a path pattern.
+        "probe/q/x**/y\n",
+        "probe/q/x**\n",
+        "probe/q/x**\n!probe/q/xa/\n",
+        "probe/q/x**y\n",
+        // `**/` in the middle: zero or more folders, then a `/`.
+        "probe/q/**/y\n",
+        "probe/q/**\\/y\n",
+        "probe/**/b2\n",
+        "**/xa/**/y\n",
+        // `?` is one byte.
+        "?.txt\n",
+        "??.txt\n",
+        "???.txt\n",
+        // Trailing spaces, a trailing tab, an escaped space.
+        "tab\t\ntrail  \n",
+        "trail\\ \n",
+        "trail\\  \n",
+        // Escapes.
+        "\\#hash\n\\!bang\n",
+        "#hash\n!bang\n",
+        "star\\*\nbrack\\[x]\nback\\\\slash\n",
+        "brack[x]\n",
+        "{a,b}\n",
+        // Invalid lines never match; the lines after them still count.
+        "probe/*\n!probe/ab.txt\nprobe/a[b\n[[:bogus:]]\nprobe/ab.tx\\\n",
+        "probe/[]\nprobe/[!]\nprobe/[!]ab.txt\n!probe/é.txt\n",
+        // A directory pattern, and a file under it cannot come back.
+        "probe/q/\n!probe/q/y\n",
+        "probe/q/**\n!probe/q/y\n",
+        "probe/q/*\n!probe/q/xa\n",
+    ]
+    .iter()
+    .map(|s| s.as_bytes().to_vec())
+    .collect();
+    // A byte order mark and CRLF; a NUL ends a pattern.
+    out.push(b"\xEF\xBB\xBFprobe/ab.txt\r\nprobe/\xC3\xA9.txt\r\n".to_vec());
+    out.push(b"probe/ab.txt\0junk\nprobe/brackx\0\n".to_vec());
+    // A file over 100 MiB is not read.
+    let mut big = b"probe/ab.txt\n".to_vec();
+    while big.len() <= 100 * 1024 * 1024 {
+        big.extend_from_slice(&[b'#'; 1023]);
+        big.push(b'\n');
+    }
+    out.push(big);
+    out
+}
+
 fn pattern_phase(
     bin: &str,
     scratch: &Path,
@@ -1135,24 +1260,33 @@ fn pattern_phase(
         let name = fresh_name(&mut rng, &mut taken, &parent, true);
         t.files.push(join(&parent, &name));
     }
-    // Control characters for the classes.
-    for name in ["t\tab", "v\x0bv", "f\x0cf", "r\rr"] {
-        t.files.push(name.to_string());
+    // Fixed names for the probes: control characters for the classes,
+    // non-ASCII, trailing white space, escapes.
+    t.dirs
+        .extend(["probe", "probe/q", "probe/q/xa", "probe/q/xa/b"].map(String::from));
+    for name in PROBE_FILES {
+        t.files.push(format!("probe/{name}"));
     }
     let root = scratch.join("patterns");
     write_tree(&t, &root, false, false)?;
     let all = entries_under(&t, "");
+    let probes = probes();
     let mut bad = 0;
-    for k in 0..n {
-        let mut r = PyRandom::new(seed.wrapping_add(100_000).wrapping_add(k as u32));
-        let lines = r.randint(1, 3);
-        let mut files: Vec<(String, Vec<u8>)> = vec![(String::new(), ignore_text(&mut r, lines, &all, &all))];
-        if r.chance(0.3) {
-            let d = r.choice(&t.dirs[1..]).clone();
+    for k in 0..probes.len() + n {
+        let files: Vec<(String, Vec<u8>)> = if k < probes.len() {
+            vec![(String::new(), probes[k].clone())]
+        } else {
+            let mut r = PyRandom::new(seed.wrapping_add(100_000).wrapping_add(k as u32));
             let lines = r.randint(1, 3);
-            let text = ignore_text(&mut r, lines, &entries_under(&t, &d), &all);
-            files.push((d, text));
-        }
+            let mut files = vec![(String::new(), ignore_text(&mut r, lines, &all, &all))];
+            if r.chance(0.3) {
+                let d = r.choice(&t.dirs[1..]).clone();
+                let lines = r.randint(1, 3);
+                let text = ignore_text(&mut r, lines, &entries_under(&t, &d), &all);
+                files.push((d, text));
+            }
+            files
+        };
         for (d, text) in &files {
             write(&root.join(d).join(".gitignore"), text)?;
         }
@@ -1161,15 +1295,17 @@ fn pattern_phase(
         stats.crate_errors += errors;
         let crate_set = walk_filter(&root, crate_set);
         let sniff_set: BTreeSet<String> = sniff_walk(bin, &root)?.into_iter().collect();
-        let label = format!("pattern file {k}");
+        let label = if k < probes.len() {
+            format!("probe {k}")
+        } else {
+            format!("pattern file {}", k - probes.len())
+        };
         let shown: String = files
             .iter()
             .map(|(d, text)| {
-                format!(
-                    "    {}: {:?}\n",
-                    join(d, ".gitignore"),
-                    String::from_utf8_lossy(text)
-                )
+                let text = String::from_utf8_lossy(text);
+                let cut: String = text.chars().take(300).collect();
+                format!("    {}: {cut:?}\n", join(d, ".gitignore"))
             })
             .collect();
         stats.patterns += 1;
@@ -1187,7 +1323,8 @@ fn pattern_phase(
         }
     }
     println!(
-        "pattern phase: {n} ignore files over {} files: {}",
+        "pattern phase: {} probes and {n} random ignore files over {} files: {}",
+        probes.len(),
         t.files.len(),
         if bad == 0 {
             "same".to_string()
@@ -1209,7 +1346,13 @@ fn git_real(dir: &Path) -> Result<BTreeSet<String>, String> {
     let mut out = BTreeSet::new();
     for p in split_z(&git_ok(
         dir,
-        &["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
     )?) {
         if let Some(sub) = p.strip_suffix('/') {
             for q in git_real(&dir.join(sub))? {
@@ -1221,7 +1364,13 @@ fn git_real(dir: &Path) -> Result<BTreeSet<String>, String> {
     }
     for p in split_z(&git_ok(
         dir,
-        &["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"],
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+        ],
     )?) {
         out.remove(&p);
     }
@@ -1235,7 +1384,9 @@ fn real_trees(bin: &str, dirs: &[String], broken: bool) -> Result<(), String> {
         let dir = PathBuf::from(d);
         for config in [".sniff-rs.toml", ".sniff-rs.json"] {
             if dir.join(config).exists() {
-                println!("{d}: note: {config} is there; its include and exclude globs apply to sniff-rs only");
+                println!(
+                    "{d}: note: {config} is there; its include and exclude globs apply to sniff-rs only"
+                );
             }
         }
         let sniff_list = sniff_walk(bin, &dir)?;

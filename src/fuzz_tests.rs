@@ -2626,6 +2626,9 @@ fn ignore_rules_take_linear_time_on_hostile_patterns() {
         format!("{}c\n", "**/a/".repeat(20_000)),
         format!("/{}c\n", "*a/".repeat(20_000)),
         format!("{}\n", "[".repeat(100_000)),
+        // Each `[:` inside a class looks for a `]`: one table, not a scan.
+        format!("[{}]\n", "[:".repeat(100_000)),
+        format!("{}{}\n", "[".repeat(1000), "[:".repeat(100_000)),
         format!("{}]\n", "[[:alpha:]".repeat(10_000)),
         format!("{}\n", "a".repeat(1 << 20)),
         "*\n".repeat(50_000),

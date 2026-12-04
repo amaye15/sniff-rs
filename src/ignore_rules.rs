@@ -104,11 +104,23 @@ fn named_class(name: &[u8], set: &mut [u64; 4]) -> bool {
     true
 }
 
+/// For each index of `p`, the index of the first `]` at or after it
+/// (`p.len()` when there is none).
+fn next_closers(p: &[u8]) -> Vec<usize> {
+    let mut out = vec![p.len(); p.len() + 1];
+    for i in (0..p.len()).rev() {
+        out[i] = if p[i] == b']' { i } else { out[i + 1] };
+    }
+    out
+}
+
 /// Reads the bracket expression that starts at `p[at]` (a `[`). Returns the
 /// set and the index after its `]`, or `None` when git treats it as
 /// invalid (no closing `]`, or an unknown `[:name:]`). A port of the `[`
-/// case of git's `dowild`.
-fn parse_class(p: &[u8], at: usize) -> Option<([u64; 4], usize)> {
+/// case of git's `dowild`. `closers` is `next_closers(p)`: git scans for
+/// the `]` of each `[:`, which costs (length)^2 on a line of `[:[:[:`;
+/// the table gives the same index at once.
+fn parse_class(p: &[u8], at: usize, closers: &[usize]) -> Option<([u64; 4], usize)> {
     let mut set = [0u64; 4];
     let mut k = at + 1;
     let mut c = *p.get(k)?;
@@ -140,10 +152,7 @@ fn parse_class(p: &[u8], at: usize) -> Option<([u64; 4], usize)> {
             c = 0;
         } else if c == b'[' && p.get(k + 1) == Some(&b':') {
             let s = k + 2;
-            let mut e = s;
-            while e < p.len() && p[e] != b']' {
-                e += 1;
-            }
+            let e = closers[s.min(p.len())];
             if e >= p.len() {
                 return None;
             }
@@ -187,6 +196,7 @@ fn compile(p: &[u8]) -> Option<Vec<Tok>> {
 /// a `**` at the start of `p` follows a `/`.
 fn compile_after(p: &[u8], before: Option<u8>) -> Option<Vec<Tok>> {
     let mut toks = Vec::new();
+    let mut closers: Option<Vec<usize>> = None;
     let mut i = 0;
     while i < p.len() {
         match p[i] {
@@ -200,7 +210,8 @@ fn compile_after(p: &[u8], before: Option<u8>) -> Option<Vec<Tok>> {
                 i += 1;
             }
             b'[' => {
-                let (set, next) = parse_class(p, i)?;
+                let closers = closers.get_or_insert_with(|| next_closers(p));
+                let (set, next) = parse_class(p, i, closers)?;
                 toks.push(Tok::Class(set));
                 i = next;
             }
