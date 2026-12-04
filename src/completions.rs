@@ -14,13 +14,17 @@ const COMMANDS: &[(&str, &str)] = &[
     ("communities", COMMUNITIES_HELP_TEXT),
     ("graph", GRAPH_HELP_TEXT),
     ("graph merge", GRAPH_MERGE_HELP_TEXT),
+    ("graph hook", graph_hook::GRAPH_HOOK_HELP_TEXT),
     ("completions", COMPLETIONS_HELP_TEXT),
     ("mcp", MCP_HELP_TEXT),
     ("agent", AGENT_HELP_TEXT),
 ];
 
 /// Subcommands whose second word is an action from a fixed list.
-const ACTIONS: &[(&str, &[&str])] = &[("agent", &["init", "install", "print"])];
+const ACTIONS: &[(&str, &[&str])] = &[
+    ("agent", &["init", "install", "print"]),
+    ("graph hook", &["install", "uninstall"]),
+];
 
 pub(super) const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
@@ -174,6 +178,19 @@ fn subcommand_names(cmds: &[Command]) -> Vec<&'static str> {
         .collect()
 }
 
+/// The second words of the `graph` subcommands (`merge`, `hook`).
+fn graph_subs(cmds: &[Command]) -> Vec<&'static str> {
+    cmds.iter()
+        .filter_map(|c| c.words.strip_prefix("graph "))
+        .collect()
+}
+
+/// The word position of the action of `cmd` (`agent install`: 2,
+/// `graph hook install`: 3).
+fn action_position(cmd: &str) -> usize {
+    cmd.split(' ').count() + 1
+}
+
 fn id_of(words: &str) -> String {
     words.replace(' ', "_")
 }
@@ -208,7 +225,11 @@ fn bash(cmds: &[Command]) -> String {
         subs.replace(' ', "|")
     ));
     s.push_str("    esac\n");
-    s.push_str("    if [[ \"$cmd\" == graph && \"${COMP_WORDS[2]}\" == merge ]]; then cmd=graph_merge; fi\n");
+    for sub in graph_subs(cmds) {
+        s.push_str(&format!(
+            "    if [[ \"$cmd\" == graph && \"${{COMP_WORDS[2]}}\" == {sub} ]]; then cmd=graph_{sub}; fi\n"
+        ));
+    }
     s.push_str("    case \"$cmd:$prev\" in\n");
     for c in cmds {
         for f in &c.flags {
@@ -245,12 +266,15 @@ fn bash(cmds: &[Command]) -> String {
         "        COMPREPLY=( $(compgen -W \"{subs}\" -- \"$cur\") $(compgen -f -- \"$cur\") )\n"
     ));
     s.push_str("    elif [[ \"$cmd\" == graph && $COMP_CWORD -eq 2 ]]; then\n");
-    s.push_str(
-        "        COMPREPLY=( $(compgen -W \"merge\" -- \"$cur\") $(compgen -f -- \"$cur\") )\n",
-    );
+    s.push_str(&format!(
+        "        COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") $(compgen -f -- \"$cur\") )\n",
+        graph_subs(cmds).join(" ")
+    ));
     for (cmd, actions) in ACTIONS {
         s.push_str(&format!(
-            "    elif [[ \"$cmd\" == {cmd} && $COMP_CWORD -eq 2 ]]; then\n"
+            "    elif [[ \"$cmd\" == {} && $COMP_CWORD -eq {} ]]; then\n",
+            id_of(cmd),
+            action_position(cmd)
         ));
         s.push_str(&format!(
             "        COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") )\n",
@@ -298,7 +322,11 @@ fn zsh(cmds: &[Command]) -> String {
     s.push_str("    )\n");
     s.push_str("    local cmd=\"\"\n");
     s.push_str("    if (( CURRENT > 2 )) && (( ${subcommands[(I)${words[2]}:*]} )); then cmd=${words[2]}; fi\n");
-    s.push_str("    if [[ $cmd == graph && ${words[3]} == merge ]]; then cmd=graph_merge; fi\n");
+    for sub in graph_subs(cmds) {
+        s.push_str(&format!(
+            "    if [[ $cmd == graph && ${{words[3]}} == {sub} ]]; then cmd=graph_{sub}; fi\n"
+        ));
+    }
     s.push_str("    if (( CURRENT == 2 )); then\n");
     s.push_str("        _describe -t subcommands 'subcommand' subcommands\n");
     s.push_str("        _files\n");
@@ -326,11 +354,12 @@ fn zsh(cmds: &[Command]) -> String {
             };
             s.push_str(&format!("                {spec} \\\n"));
         }
-        // The first word after `sniff-rs` is the subcommand, so the
-        // action is the second argument.
+        // The words of the subcommand come first, so the action is the
+        // argument after them.
         if let Some((_, actions)) = ACTIONS.iter().find(|(w, _)| *w == c.words) {
             s.push_str(&format!(
-                "                '2:action:({})' \\\n",
+                "                '{}:action:({})' \\\n",
+                action_position(c.words),
                 actions.join(" ")
             ));
         }
@@ -356,21 +385,40 @@ fn fish(cmds: &[Command]) -> String {
             c.summary.replace('\'', "")
         ));
     }
-    s.push_str("complete -c sniff-rs -n '__fish_seen_subcommand_from graph' -a merge -d 'one graph from several'\n");
+    let graph_subs = graph_subs(cmds);
+    for c in cmds.iter().filter(|c| c.words.starts_with("graph ")) {
+        s.push_str(&format!(
+            "complete -c sniff-rs -n '__fish_seen_subcommand_from graph; and not __fish_seen_subcommand_from {}' -a {} -d '{}'\n",
+            graph_subs.join(" "),
+            &c.words["graph ".len()..],
+            c.summary.replace('\'', "")
+        ));
+    }
+    // Each word of a command must be there (`graph hook`: graph and hook).
+    let seen_all = |words: &str| {
+        words
+            .split(' ')
+            .map(|w| format!("__fish_seen_subcommand_from {w}"))
+            .collect::<Vec<_>>()
+            .join("; and ")
+    };
     for (cmd, actions) in ACTIONS {
         s.push_str(&format!(
-            "complete -c sniff-rs -n '__fish_seen_subcommand_from {cmd}; and not __fish_seen_subcommand_from {0}' -a '{0}'\n",
+            "complete -c sniff-rs -n '{}; and not __fish_seen_subcommand_from {1}' -a '{1}'\n",
+            seen_all(cmd),
             actions.join(" ")
         ));
     }
     for c in cmds {
         let cond = if c.words.is_empty() {
             format!("-n 'not __fish_seen_subcommand_from {}'", subs.join(" "))
-        } else if c.words == "graph merge" {
-            "-n '__fish_seen_subcommand_from merge'".to_string()
+        } else if c.words.starts_with("graph ") {
+            format!("-n '{}'", seen_all(c.words))
         } else if c.words == "graph" {
-            "-n '__fish_seen_subcommand_from graph; and not __fish_seen_subcommand_from merge'"
-                .to_string()
+            format!(
+                "-n '__fish_seen_subcommand_from graph; and not __fish_seen_subcommand_from {}'",
+                graph_subs.join(" ")
+            )
         } else {
             format!("-n '__fish_seen_subcommand_from {}'", c.words)
         };
@@ -416,7 +464,11 @@ fn powershell(cmds: &[Command]) -> String {
     ));
     s.push_str("    $cmd = ''\n");
     s.push_str("    if ($words.Count -gt 1 -and $subs -contains $words[1]) { $cmd = $words[1] }\n");
-    s.push_str("    if ($cmd -eq 'graph' -and $words.Count -gt 2 -and $words[2] -eq 'merge') { $cmd = 'graph_merge' }\n");
+    for sub in graph_subs(cmds) {
+        s.push_str(&format!(
+            "    if ($cmd -eq 'graph' -and $words.Count -gt 2 -and $words[2] -eq '{sub}') {{ $cmd = 'graph_{sub}' }}\n"
+        ));
+    }
     s.push_str("    $prev = if ($wordToComplete -eq '') { $words[-1] } else { if ($words.Count -gt 1) { $words[-2] } else { '' } }\n");
     s.push_str("    $values = @{\n");
     for c in cmds {
@@ -458,8 +510,11 @@ fn powershell(cmds: &[Command]) -> String {
     // `sniff-rs agent <TAB>` (two words and an empty one) or
     // `sniff-rs agent in<TAB>`: the action, before the subcommand branch.
     for (cmd, actions) in ACTIONS {
+        let n = action_position(cmd);
         s.push_str(&format!(
-            "    }} elseif ($cmd -eq '{cmd}' -and (($words.Count -eq 2 -and $wordToComplete -eq '') -or ($words.Count -eq 3 -and $wordToComplete -ne ''))) {{\n"
+            "    }} elseif ($cmd -eq '{}' -and (($words.Count -eq {n} -and $wordToComplete -eq '') -or ($words.Count -eq {} -and $wordToComplete -ne ''))) {{\n",
+            id_of(cmd),
+            n + 1
         ));
         s.push_str(&format!(
             "        @({}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{\n",

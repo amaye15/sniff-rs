@@ -5,6 +5,81 @@ use std::sync::Arc;
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static KNOWN_FILES: RefCell<Option<Arc<KnownFiles>>> = const { RefCell::new(None) };
+    static WORD_LOG: RefCell<Option<WordLog>> = const { RefCell::new(None) };
+}
+
+/// The most distinct words a `WordLog` keeps. Past it, the log is
+/// saturated.
+pub(crate) const MAX_LOGGED_WORDS: usize = 8192;
+
+/// The words a scan looked up as file names (see `ref_token`), as
+/// hashes (`word_hash`). The graph's cache keeps them: a file named
+/// later can change this scan only when its last word is one of them.
+#[derive(Default)]
+pub(crate) struct WordLog {
+    pub(crate) hashes: HashSet<u64>,
+    /// More than `MAX_LOGGED_WORDS` distinct words: `hashes` is not
+    /// complete.
+    pub(crate) saturated: bool,
+}
+
+impl WordLog {
+    fn add(&mut self, word: &str) {
+        if self.saturated {
+            return;
+        }
+        let h = word_hash(word);
+        if self.hashes.len() >= MAX_LOGGED_WORDS && !self.hashes.contains(&h) {
+            self.saturated = true;
+            self.hashes = HashSet::new();
+            return;
+        }
+        self.hashes.insert(h);
+    }
+}
+
+/// The hash of one lowercase word, as a `WordLog` keeps it (FNV-1a).
+pub(crate) fn word_hash(word: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in word.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Logs the words that the scans on this thread look up, until it is
+/// dropped (see `WordLog`). Guards nest: the outer log comes back.
+pub(crate) struct WordLogGuard {
+    was: Option<WordLog>,
+    done: bool,
+}
+
+impl WordLogGuard {
+    pub(crate) fn new() -> Self {
+        WordLogGuard {
+            was: WORD_LOG.with(|w| w.replace(Some(WordLog::default()))),
+            done: false,
+        }
+    }
+
+    /// The log so far.
+    pub(crate) fn finish(mut self) -> WordLog {
+        self.done = true;
+        let was = self.was.take();
+        WORD_LOG.with(|w| w.replace(was)).unwrap_or_default()
+    }
+}
+
+impl Drop for WordLogGuard {
+    fn drop(&mut self) {
+        // Only when `finish` did not run (a panic): put the outer log
+        // back.
+        if !self.done {
+            let was = self.was.take();
+            WORD_LOG.with(|w| *w.borrow_mut() = was);
+        }
+    }
 }
 
 /// Whether content scanning is on for this thread.
@@ -73,6 +148,43 @@ impl KnownFiles {
             }
         }
         known
+    }
+
+    /// Each name a scan can find, with the word it is looked up by:
+    /// `(last word, name)`. A name without whitespace is its own last
+    /// word. Sorted.
+    pub(crate) fn lookup_names(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .names
+            .iter()
+            .map(|n| (n.clone(), n.clone()))
+            .chain(
+                self.by_last_word
+                    .iter()
+                    .flat_map(|(last, fulls)| fulls.iter().map(move |f| (last.clone(), f.clone()))),
+            )
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Whether a scan against these names finds `reference`, given that
+    /// a scan against other names found it in the same text. A
+    /// reference holds the token as written (`data/Orders.csv`,
+    /// lowercase); `ref_token` matched its last path component against
+    /// the names. A reference with whitespace is a whole multi-word
+    /// name.
+    pub(crate) fn still_names(&self, reference: &str) -> bool {
+        if reference.contains(char::is_whitespace) {
+            reference
+                .split_whitespace()
+                .last()
+                .and_then(|last| self.by_last_word.get(last))
+                .is_some_and(|fulls| fulls.iter().any(|f| f == reference))
+        } else {
+            self.names
+                .contains(reference.rsplit('/').next().unwrap_or(reference))
+        }
     }
 }
 
@@ -199,7 +311,7 @@ impl EntityKind {
 }
 
 const MAX_ENTITIES: usize = 1024;
-const MAX_REFS: usize = 256;
+pub(crate) const MAX_REFS: usize = 256;
 const TERM_CAP: usize = 4096;
 pub(crate) const TERMS_KEPT: usize = 256;
 pub(crate) const SKETCH_K: usize = 64;
@@ -590,6 +702,13 @@ impl ContentAccumulator {
             return;
         }
         let base_lower = base.to_lowercase();
+        // The graph's cache keeps the words looked up: a file named
+        // later can only change this result through one of them.
+        WORD_LOG.with(|w| {
+            if let Some(log) = w.borrow_mut().as_mut() {
+                log.add(&base_lower);
+            }
+        });
         if known.names.contains(&base_lower) {
             self.add_ref(tok.replace('\\', "/").to_lowercase());
         }

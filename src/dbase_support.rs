@@ -482,6 +482,7 @@ impl MemoFile {
         let find = |exts: &[&str]| {
             exts.iter()
                 .map(|e| dbf_path.with_extension(e))
+                .inspect(|p| crate::note_side_file(p))
                 .find(|p| p.is_file())
         };
         let (kind, memo_path) = match kind_from_version {

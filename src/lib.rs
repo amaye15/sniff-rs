@@ -21474,6 +21474,55 @@ fn collect_files_sorted(
     walk_files_sorted(root, dir, out, exclude, &mut None)
 }
 
+thread_local! {
+    static SIDE_FILES: std::cell::RefCell<Option<Vec<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Notes that a reader looked for `path`, a file beside its input that
+/// changes what the input reads as (a SQLite write-ahead log, a dBASE
+/// memo file), whether or not the file is there. The graph's cache
+/// keeps these paths, so a change to one reads the input again.
+pub(crate) fn note_side_file(path: &Path) {
+    SIDE_FILES.with(|s| {
+        if let Some(v) = s.borrow_mut().as_mut() {
+            v.push(path.to_path_buf());
+        }
+    });
+}
+
+/// Logs the paths that `note_side_file` gets on this thread, until it is
+/// dropped or finished. Guards nest: the outer log comes back.
+pub(crate) struct SideFileLog {
+    was: Option<Vec<PathBuf>>,
+    done: bool,
+}
+
+impl SideFileLog {
+    pub(crate) fn new() -> Self {
+        SideFileLog {
+            was: SIDE_FILES.with(|s| s.replace(Some(Vec::new()))),
+            done: false,
+        }
+    }
+
+    /// The paths noted so far, in the order the readers looked for them.
+    pub(crate) fn finish(mut self) -> Vec<PathBuf> {
+        self.done = true;
+        let was = self.was.take();
+        SIDE_FILES.with(|s| s.replace(was)).unwrap_or_default()
+    }
+}
+
+impl Drop for SideFileLog {
+    fn drop(&mut self) {
+        if !self.done {
+            let was = self.was.take();
+            SIDE_FILES.with(|s| *s.borrow_mut() = was);
+        }
+    }
+}
+
 /// `collect_files_sorted`, and with `ignore` the `.gitignore` and
 /// `.sniff-rs-ignore` rules of the graph walk: an ignored file is left
 /// out, and an ignored directory is not walked. Without `ignore` the walk
@@ -26885,12 +26934,89 @@ fn run_subgraph(raw: &[String]) -> Result<()> {
 /// Writes `graph.json` for `kg` to `path` without building the whole
 /// document in memory (see `knowledge_graph::write_graph_json`).
 fn write_graph_json_file(kg: &knowledge_graph::KnowledgeGraph, path: &Path) -> Result<()> {
+    write_atomically(path, |out| knowledge_graph::write_graph_json(kg, out))
+}
+
+/// The start of the name of a temporary file that `write_atomically`
+/// writes: `.sniff-rs-tmp-<process id>-<name>`.
+const ATOMIC_TEMP_PREFIX: &str = ".sniff-rs-tmp-";
+
+/// How long a temporary file of another process stays untouched before a
+/// run takes it for a leftover (see `remove_stale_temp_files`).
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Writes `path` through a temporary file in the same folder and a
+/// rename, so a reader of `path` (`sniff-rs mcp`, an editor, a second
+/// run) never sees half a file: it sees the old file or the new one. On
+/// an error the temporary file is removed and `path` does not change.
+/// The data is not synced to the disk: the rename protects against a run
+/// that stops part way, not against a power cut.
+pub(crate) fn write_atomically(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> std::io::Result<()>,
+) -> Result<()> {
     use std::io::Write;
-    let file = fs::File::create(path).with_context(|| format!("failed to write {path:?}"))?;
-    let mut out = std::io::BufWriter::new(file);
-    knowledge_graph::write_graph_json(kg, &mut out)
-        .and_then(|()| out.flush())
-        .with_context(|| format!("failed to write {path:?}"))
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow!("{path:?} names no file"))?
+        .to_string_lossy();
+    let tmp = path.with_file_name(format!("{ATOMIC_TEMP_PREFIX}{}-{name}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::new(fs::File::create(&tmp)?);
+        write(&mut out)?;
+        out.flush()?;
+        drop(out);
+        fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(Error::from(e)).with_context(|| format!("failed to write {path:?}"));
+    }
+    Ok(())
+}
+
+/// Whether `name` is a temporary file of `write_atomically`, and the
+/// process id in it.
+fn atomic_temp_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(ATOMIC_TEMP_PREFIX)?;
+    let (pid, file) = rest.split_once('-')?;
+    if pid.is_empty() || file.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// Removes the temporary files of `write_atomically` that a run which
+/// stopped part way (a crash, Ctrl-C) left in `dir`: those of this
+/// process, and those of another process that nothing wrote for ten
+/// minutes. A run that writes at the same time keeps its own. Only names
+/// of that exact pattern are touched.
+pub(crate) fn remove_stale_temp_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let own = std::process::id();
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(atomic_temp_pid) else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let idle = meta
+            .modified()
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age >= STALE_TEMP_AGE);
+        if pid == own || idle {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Prints `graph.json` for `kg` to stdout, streamed, with a final newline.
@@ -27165,6 +27291,13 @@ mod git_history;
 // docs/history/37-graph-ignore-files.md.
 mod ignore_rules;
 
+// --- Git hooks (for `sniff-rs graph hook install|uninstall`) ---
+//
+// A marked block in the post-commit, post-merge and post-checkout hooks
+// that builds the graph again in the background. This runs `git rev-parse`
+// to find the hooks folder. See docs/history/38-incremental-graph.md.
+mod graph_hook;
+
 // --- Live database schemas (for `sniff-rs graph --db`) ---
 //
 // The tables, columns and keys of a running PostgreSQL or MySQL database,
@@ -27379,11 +27512,22 @@ OPTIONS:
                                 file's result is kept in
                                 OUTPUT_DIR/.sniff-rs-cache, and a re-run
                                 reads only files whose size or modified
-                                time changed (adding, removing or renaming
-                                any file re-reads all, since a text may
-                                name it)
+                                time changed, and scans a file again only
+                                when a new file has a name its text holds.
+                                A run prints "cache: R reused, S re-scanned
+                                for new names, N read"
         --cache-dir <DIR>       Keep the cache in DIR (also with OUTPUT_DIR
                                 "-", which has none by default)
+        --watch                 Build, then look at the input every
+                                --interval seconds, and build again with
+                                the cache when a file is added, changed or
+                                removed (once the listing holds still for
+                                one interval). Prints one line for each
+                                build; a failed build does not stop the
+                                watch. The output folder is not watched.
+                                Ctrl-C stops it. Not with OUTPUT_DIR "-"
+        --interval <SECS>       Seconds between two looks of --watch
+                                (default 2, from 0.5 to 3600)
         --export <LIST>         Also write graph.graphml, graph.dot,
                                 graph.cypher (Neo4j), graph.html (a
                                 self-contained viewer), graph.gexf (Gephi),
@@ -27458,9 +27602,14 @@ OPTIONS:
                                 graphml, dot, cypher or html
     -h, --help                  Print this help
 
-SUBCOMMAND:
+SUBCOMMANDS:
     sniff-rs graph merge <GRAPH>... -o <DIR>   merge graph.json files and
     links files into one graph (see sniff-rs graph merge --help)
+    sniff-rs graph hook install|uninstall [DIR] [OUT]   build the graph
+    again after each git commit, merge and checkout (see sniff-rs graph
+    hook --help)
+
+    A folder named merge or hook is graphed as ./merge or ./hook.
 
 CONFIG FILE:
     .sniff-rs.toml (or .sniff-rs.json) in the folder being graphed:
@@ -27521,6 +27670,9 @@ fn run_graph(raw: &[String]) -> Result<()> {
     if raw.first().map(String::as_str) == Some("merge") {
         return run_graph_merge(&raw[1..]);
     }
+    if raw.first().map(String::as_str) == Some("hook") {
+        return graph_hook::run(&raw[1..]);
+    }
     let mut obsidian = false;
     let mut obsidian_dir: Option<PathBuf> = None;
     let mut samples: Option<usize> = None;
@@ -27545,6 +27697,8 @@ fn run_graph(raw: &[String]) -> Result<()> {
     let mut cache_dir_arg: Option<PathBuf> = None;
     let mut no_ignore = false;
     let mut list_files = false;
+    let mut watch = false;
+    let mut interval: Option<f64> = None;
     let mut positionals: Vec<String> = Vec::new();
     let mut i = 0;
     while i < raw.len() {
@@ -27704,6 +27858,23 @@ fn run_graph(raw: &[String]) -> Result<()> {
                             })?,
                     );
                 }
+                "watch" => {
+                    if inline_value.is_some() {
+                        bail!("--watch takes no value (use --interval <SECS> to set the poll)");
+                    }
+                    watch = true;
+                }
+                "interval" => {
+                    let v = value(&mut i)?;
+                    interval = Some(
+                        v.parse()
+                            .ok()
+                            .filter(|x: &f64| x.is_finite() && (0.5..=3600.0).contains(x))
+                            .ok_or_else(|| {
+                                anyhow!("--interval must be a number of seconds from 0.5 to 3600, got {v:?}")
+                            })?,
+                    );
+                }
                 "config" => config_arg = Some(PathBuf::from(value(&mut i)?)),
                 "links" => link_files.push(PathBuf::from(value(&mut i)?)),
                 "schema" => {
@@ -27742,6 +27913,15 @@ fn run_graph(raw: &[String]) -> Result<()> {
     }
     let output = positionals.get(1).map(PathBuf::from);
     let to_stdout = output.as_deref() == Some(Path::new("-"));
+    if interval.is_some() && !watch {
+        bail!("--interval sets the poll of --watch; add --watch");
+    }
+    if watch && to_stdout {
+        bail!(
+            "--watch writes the graph to a folder again and again; it does not work with OUTPUT_DIR \"-\""
+        );
+    }
+    let watch_interval = watch.then(|| interval.unwrap_or(2.0));
     if !to_stdout && output_format.is_some() {
         bail!(
             "--output-format only applies with OUTPUT_DIR \"-\" - a graph directory always gets both graph.json and GRAPH_REPORT.md"
@@ -27825,7 +28005,7 @@ fn run_graph(raw: &[String]) -> Result<()> {
     let patterns_fingerprint = cfg.fingerprint();
     let mut overrides = std::mem::take(&mut cfg.overrides);
     read_link_files(&link_files, &mut overrides)?;
-    let collect_options = knowledge_graph::CollectOptions {
+    let mut collect_options = knowledge_graph::CollectOptions {
         samples,
         include,
         exclude,
@@ -27841,34 +28021,25 @@ fn run_graph(raw: &[String]) -> Result<()> {
         timeline,
         ignore: !no_ignore && cfg.ignore.unwrap_or(true),
     };
-    let (name, files) = knowledge_graph::collect(&input, &collect_options)?;
-    if files.is_empty() {
-        return Err(knowledge_graph::no_files_error(&input, &collect_options));
-    }
-    let kg = knowledge_graph::build_with(
-        name,
-        files,
-        &knowledge_graph::BuildOptions {
-            folders,
-            resolution,
-            columns,
-            people,
-            overrides,
-            unlinked_report: unlinked_report || stdout_unlinked,
-        },
-    )?;
-    let summary = format!(
-        "{} files, {} nodes, {} links, {} communities",
-        kg.nodes
-            .iter()
-            .filter(|n| n.node_type == knowledge_graph::NodeType::File)
-            .count(),
-        kg.nodes.len(),
-        kg.edges.len(),
-        kg.communities.len()
-    );
+    let build_options = knowledge_graph::BuildOptions {
+        folders,
+        resolution,
+        columns,
+        people,
+        overrides,
+        unlinked_report: unlinked_report || stdout_unlinked,
+    };
 
     if to_stdout {
+        let (name, files, stats) = knowledge_graph::collect_with_stats(&input, &collect_options)?;
+        if files.is_empty() {
+            return Err(knowledge_graph::no_files_error(&input, &collect_options));
+        }
+        if collect_options.cache_dir.is_some() {
+            eprintln!("{}", stats.summary());
+        }
+        let kg = knowledge_graph::build_with(name, files, &build_options)?;
+        let summary = graph_summary(&kg);
         if stdout_export.as_deref() == Some("sqlite") {
             use std::io::{IsTerminal, Write};
             if std::io::stdout().is_terminal() {
@@ -27910,36 +28081,245 @@ fn run_graph(raw: &[String]) -> Result<()> {
     }
 
     let dir = dir.expect("a graph directory was chosen above unless the output is stdout");
-    let graph_path = dir.join("graph.json");
-    write_graph_json_file(&kg, &graph_path)?;
-    let report_path = dir.join("GRAPH_REPORT.md");
-    fs::write(&report_path, knowledge_graph::render_report(&kg))
-        .with_context(|| format!("failed to write {report_path:?}"))?;
-    let mut status = format!("{summary} -> {}", dir.display());
-    if unlinked_report {
-        let path = dir.join("unlinked.json");
-        fs::write(&path, knowledge_graph::render_unlinked(&kg))
-            .with_context(|| format!("failed to write {path:?}"))?;
+    let outputs = GraphOutputs {
+        obsidian: (obsidian || obsidian_dir.is_some())
+            .then(|| obsidian_dir.unwrap_or_else(|| dir.join("obsidian"))),
+        dir,
+        exports,
+        unlinked_report,
+    };
+    let Some(interval) = watch_interval else {
+        let built = build_graph_outputs(&input, &collect_options, &build_options, &outputs, true)?;
+        eprintln!("{}", built.status);
+        return Ok(());
+    };
+    watch_graph(
+        &input,
+        &mut collect_options,
+        &build_options,
+        &outputs,
+        interval,
+    )
+}
+
+/// `N files, N nodes, N links, N communities`.
+fn graph_summary(kg: &knowledge_graph::KnowledgeGraph) -> String {
+    format!(
+        "{} files, {} nodes, {} links, {} communities",
+        kg.nodes
+            .iter()
+            .filter(|n| n.node_type == knowledge_graph::NodeType::File)
+            .count(),
+        kg.nodes.len(),
+        kg.edges.len(),
+        kg.communities.len()
+    )
+}
+
+/// Where `sniff-rs graph DIR OUT` writes.
+struct GraphOutputs {
+    /// `OUT`: graph.json, GRAPH_REPORT.md and the rest.
+    dir: PathBuf,
+    /// `--export` formats.
+    exports: Vec<String>,
+    /// `--unlinked-report`.
+    unlinked_report: bool,
+    /// The Obsidian vault, with `--obsidian` or `--obsidian-dir`.
+    obsidian: Option<PathBuf>,
+}
+
+/// What one build of a graph folder gave.
+struct GraphBuilt {
+    stats: knowledge_graph::CacheStats,
+    nodes: usize,
+    links: usize,
+    /// The line a run prints at the end.
+    status: String,
+}
+
+/// Reads the files, builds the graph and writes every output, each
+/// through a temporary file and a rename (`write_atomically`). With
+/// `cache_line`, prints the cache summary after the files are read.
+fn build_graph_outputs(
+    input: &Path,
+    collect_options: &knowledge_graph::CollectOptions,
+    build_options: &knowledge_graph::BuildOptions,
+    outputs: &GraphOutputs,
+    cache_line: bool,
+) -> Result<GraphBuilt> {
+    use std::io::Write;
+    let dir = &outputs.dir;
+    remove_stale_temp_files(dir);
+    let (name, files, stats) = knowledge_graph::collect_with_stats(input, collect_options)?;
+    if files.is_empty() {
+        return Err(knowledge_graph::no_files_error(input, collect_options));
+    }
+    if cache_line && collect_options.cache_dir.is_some() {
+        eprintln!("{}", stats.summary());
+    }
+    let kg = knowledge_graph::build_with(name, files, build_options)?;
+    let mut status = format!("{} -> {}", graph_summary(&kg), dir.display());
+    write_graph_json_file(&kg, &dir.join("graph.json"))?;
+    let report = knowledge_graph::render_report(&kg);
+    write_atomically(&dir.join("GRAPH_REPORT.md"), |out| {
+        out.write_all(report.as_bytes())
+    })?;
+    if outputs.unlinked_report {
+        let unlinked = knowledge_graph::render_unlinked(&kg);
+        write_atomically(&dir.join("unlinked.json"), |out| {
+            out.write_all(unlinked.as_bytes())
+        })?;
         status.push_str(&format!(
             " ({} unlinked file(s) in unlinked.json)",
             kg.unlinked.len()
         ));
     }
-    for kind in &exports {
-        let path = dir.join(knowledge_graph::export_file_name(kind));
-        fs::write(&path, knowledge_graph::render_export_bytes(&kg, kind)?)
-            .with_context(|| format!("failed to write {path:?}"))?;
+    for kind in &outputs.exports {
+        let bytes = knowledge_graph::render_export_bytes(&kg, kind)?;
+        write_atomically(&dir.join(knowledge_graph::export_file_name(kind)), |out| {
+            out.write_all(&bytes)
+        })?;
     }
-    if obsidian || obsidian_dir.is_some() {
-        let vault = obsidian_dir.unwrap_or_else(|| dir.join("obsidian"));
-        let notes = knowledge_graph::write_obsidian(&kg, &vault)?;
+    if let Some(vault) = &outputs.obsidian {
+        let notes = knowledge_graph::write_obsidian(&kg, vault)?;
         status.push_str(&format!(
             " (obsidian vault: {}, {notes} notes)",
             vault.display()
         ));
     }
-    eprintln!("{status}");
-    Ok(())
+    Ok(GraphBuilt {
+        stats,
+        nodes: kg.nodes.len(),
+        links: kg.edges.len(),
+        status,
+    })
+}
+
+/// The current time in UTC, as `2026-12-05T14:03:22Z`.
+fn utc_now_text() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let t = secs % 86_400;
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        t / 3600,
+        t / 60 % 60,
+        t % 60
+    )
+}
+
+/// How two listings of `graph --watch` differ, as text.
+fn listing_changes(
+    old: &knowledge_graph::WatchListing,
+    new: &knowledge_graph::WatchListing,
+) -> String {
+    let added = new.keys().filter(|k| !old.contains_key(*k)).count();
+    let removed = old.keys().filter(|k| !new.contains_key(*k)).count();
+    let modified = new
+        .iter()
+        .filter(|(k, v)| old.get(*k).is_some_and(|o| o != *v))
+        .count();
+    let n = added + removed + modified;
+    format!(
+        "{n} file{} changed ({added} added, {modified} modified, {removed} removed)",
+        if n == 1 { "" } else { "s" }
+    )
+}
+
+/// `sniff-rs graph DIR OUT --watch`: builds once, then polls the input
+/// every `interval` seconds with the walk of the graph (the same ignore
+/// rules and globs), and builds again with the cache when the listing of
+/// (path, size, modified time) changed and then held still for one
+/// interval. The output folder is never in the listing (the walk skips
+/// it), nor is a cache folder kept under the input. A failed build prints
+/// its error and the watch goes on. It ends with the process (Ctrl-C);
+/// every output is written through a rename, so a stop never leaves half
+/// a file.
+fn watch_graph(
+    input: &Path,
+    collect_options: &mut knowledge_graph::CollectOptions,
+    build_options: &knowledge_graph::BuildOptions,
+    outputs: &GraphOutputs,
+    interval: f64,
+) -> Result<()> {
+    // A cache folder under the input is left out of the listing: the
+    // builds write it.
+    let skip = collect_options.cache_dir.as_ref().and_then(|c| {
+        let input = fs::canonicalize(input).ok()?;
+        let cache = fs::canonicalize(c).ok()?;
+        cache.strip_prefix(&input).ok()?;
+        Some(relative_display_path(&input, &cache))
+    });
+    let list = |opts: &knowledge_graph::CollectOptions| {
+        knowledge_graph::watch_listing(
+            input,
+            &opts.include,
+            &opts.exclude,
+            opts.ignore,
+            skip.as_deref(),
+        )
+    };
+    let mut last = list(collect_options).unwrap_or_default();
+    match build_graph_outputs(input, collect_options, build_options, outputs, true) {
+        Ok(built) => eprintln!("{}", built.status),
+        Err(e) => eprintln!("{} build failed: {e:?}", utc_now_text()),
+    }
+    collect_options.progress = false;
+    eprintln!(
+        "watching {} every {interval} s (Ctrl-C stops)",
+        input.display()
+    );
+    let pause = std::time::Duration::from_secs_f64(interval);
+    // A listing that fails (the input was removed) is said once.
+    let mut said: Option<String> = None;
+    let mut poll = |opts: &knowledge_graph::CollectOptions| match list(opts) {
+        Ok(listing) => {
+            said = None;
+            Some(listing)
+        }
+        Err(e) => {
+            let text = format!("{e}");
+            if said.as_deref() != Some(text.as_str()) {
+                eprintln!("{} cannot list the input: {text}", utc_now_text());
+                said = Some(text);
+            }
+            None
+        }
+    };
+    loop {
+        std::thread::sleep(pause);
+        let Some(mut seen) = poll(collect_options) else {
+            continue;
+        };
+        if seen == last {
+            continue;
+        }
+        // Wait until the listing holds still for one interval.
+        loop {
+            std::thread::sleep(pause);
+            match poll(collect_options) {
+                Some(now) if now == seen => break,
+                Some(now) => seen = now,
+                None => {}
+            }
+        }
+        let started = std::time::Instant::now();
+        let changes = listing_changes(&last, &seen);
+        match build_graph_outputs(input, collect_options, build_options, outputs, false) {
+            Ok(built) => eprintln!(
+                "{} rebuilt: {changes}; {}; {} nodes, {} links; {:.2} s",
+                utc_now_text(),
+                built.stats.summary(),
+                built.nodes,
+                built.links,
+                started.elapsed().as_secs_f64()
+            ),
+            Err(e) => eprintln!("{} rebuild failed: {changes}: {e:?}", utc_now_text()),
+        }
+        last = seen;
+    }
 }
 
 /// `sniff-rs graph merge <GRAPH>... -o <DIR>`: several `graph.json` files
@@ -28029,9 +28409,11 @@ fn run_graph_merge(raw: &[String]) -> Result<()> {
     knowledge_graph::prepare_generated_dir(&output)?;
     let graph_path = output.join("graph.json");
     write_graph_json_file(&kg, &graph_path)?;
-    let report_path = output.join("GRAPH_REPORT.md");
-    fs::write(&report_path, knowledge_graph::render_report(&kg))
-        .with_context(|| format!("failed to write {report_path:?}"))?;
+    let report = knowledge_graph::render_report(&kg);
+    write_atomically(&output.join("GRAPH_REPORT.md"), |out| {
+        use std::io::Write;
+        out.write_all(report.as_bytes())
+    })?;
     eprintln!("{status} -> {}", output.display());
     Ok(())
 }

@@ -281,7 +281,9 @@ impl DbFile {
         let file = fs::File::open(path).with_context(|| format!("failed to open {path:?}"))?;
         let mut wal_name = path.as_os_str().to_os_string();
         wal_name.push("-wal");
-        let wal = WalOverlay::open(&PathBuf::from(wal_name))?;
+        let wal_path = PathBuf::from(wal_name);
+        crate::note_side_file(&wal_path);
+        let wal = WalOverlay::open(&wal_path)?;
         Ok(DbFile { file, wal })
     }
 

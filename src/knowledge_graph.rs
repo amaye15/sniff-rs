@@ -241,6 +241,50 @@ pub(crate) fn list_files(
     Ok(paths.iter().map(|p| display_rel(&root, p)).collect())
 }
 
+/// What `graph --watch` compares from one poll to the next: each file
+/// the graph reads, by relative path (with `/`), with its size and
+/// modified time in nanoseconds. A folder input (a Delta Lake or Iceberg
+/// table) has size 0 and a hash of its tree (`tree_fingerprint`).
+pub(crate) type WatchListing = BTreeMap<String, (u64, u64)>;
+
+/// The `WatchListing` of `input`, by the walk of `collect`. `skip` is a
+/// folder under the input (relative, with `/`) whose files are left out:
+/// a cache folder that the builds write.
+pub(crate) fn watch_listing(
+    input: &Path,
+    include: &[String],
+    exclude: &[String],
+    ignore: bool,
+    skip: Option<&str>,
+) -> Result<WatchListing> {
+    let (root, paths, _) = select_paths(input, include, exclude, ignore)?;
+    let mut out = WatchListing::new();
+    for p in &paths {
+        let rel = display_rel(&root, p);
+        if let Some(s) = skip
+            && (rel == s || rel.strip_prefix(s).is_some_and(|r| r.starts_with('/')))
+        {
+            continue;
+        }
+        let state = match fs::metadata(p) {
+            Ok(m) if m.is_dir() => (0, tree_fingerprint(p).unwrap_or(0)),
+            Ok(m) => (
+                m.len(),
+                m.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| {
+                        d.as_secs() * 1_000_000_000 + u64::from(d.subsec_nanos())
+                    }),
+            ),
+            // Gone between the walk and now: the next poll sees it.
+            Err(_) => (u64::MAX, u64::MAX),
+        };
+        out.insert(rel, state);
+    }
+    Ok(out)
+}
+
 /// The error for a folder with no file to graph. When the ignore rules
 /// skipped files, it says so and names `--no-ignore`.
 pub(crate) fn no_files_error(input: &Path, opts: &CollectOptions) -> Error {
@@ -262,6 +306,14 @@ pub(crate) fn no_files_error(input: &Path, opts: &CollectOptions) -> Error {
 /// Returns the input's display name and one `KgFile` per file, in
 /// sorted path order.
 pub(crate) fn collect(input: &Path, opts: &CollectOptions) -> Result<(String, Vec<KgFile>)> {
+    collect_with_stats(input, opts).map(|(name, files, _)| (name, files))
+}
+
+/// `collect`, and how the cache served the files.
+pub(crate) fn collect_with_stats(
+    input: &Path,
+    opts: &CollectOptions,
+) -> Result<(String, Vec<KgFile>, CacheStats)> {
     let (root, paths, _) = select_paths(input, &opts.include, &opts.exclude, opts.ignore)?;
     let known = Arc::new(
         KnownFiles::new(
@@ -271,23 +323,26 @@ pub(crate) fn collect(input: &Path, opts: &CollectOptions) -> Result<(String, Ve
         )
         .with_patterns(opts.patterns.clone()),
     );
-    // What a cached result also depends on: the file names a text may
-    // refer to. A file added, removed or renamed re-reads everything.
-    let names = {
+    // A cached result is good for any set of file names: each entry says
+    // which names its scan could have found (see `ScanRecord`).
+    let names = NameIndex::new(&known);
+    // The options that change what one file reads as.
+    let options = {
         let mut h = fnv64_extend(FNV_OFFSET, &opts.patterns_fingerprint.to_le_bytes());
         h = fnv64_extend(h, &[u8::from(opts.people)]);
         h = fnv64_extend(h, &opts.geo_cell.map_or(0, f64::to_bits).to_le_bytes());
-        h = fnv64_extend(h, &[u8::from(opts.timeline)]);
-        for p in &paths {
-            if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
-                h = fnv64_extend(h, n.as_bytes());
-                h = fnv64_extend(h, &[0]);
-            }
-        }
-        h
+        fnv64_extend(h, &[u8::from(opts.timeline)])
     };
     let candidates = same_size_paths(&paths);
     let mut out = Vec::with_capacity(paths.len());
+    let mut stats = CacheStats::default();
+    let cache = CacheContext {
+        root: &root,
+        opts,
+        known: &known,
+        names: &names,
+        options,
+    };
     // Files are read on a pool of worker threads and handed back in
     // path order, so the progress lines and the graph itself are the
     // same at any job count.
@@ -295,13 +350,13 @@ pub(crate) fn collect(input: &Path, opts: &CollectOptions) -> Result<(String, Ve
         &paths,
         opts.jobs,
         true,
-        |path| {
-            (
-                read_one_cached(&root, path, opts, &known, names, candidates.contains(path)),
-                false,
-            )
-        },
-        |i, file| {
+        |path| (cache.read(path, candidates.contains(path)), false),
+        |i, (file, served)| {
+            match served {
+                Served::Reused => stats.reused += 1,
+                Served::Rescanned => stats.rescanned += 1,
+                Served::Read => stats.read += 1,
+            }
             if opts.progress {
                 let status = match file.kind {
                     FileKind::Data => format!("profiled ({})", file.file_type),
@@ -336,7 +391,7 @@ pub(crate) fn collect(input: &Path, opts: &CollectOptions) -> Result<(String, Ve
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| input.display().to_string());
-    Ok((name, out))
+    Ok((name, out, stats))
 }
 
 /// A running database as a file of tables: it has no bytes of its own
@@ -428,8 +483,520 @@ fn fnv64_extend(mut h: u64, bytes: &[u8]) -> u64 {
 }
 
 /// The cache's own format version; bumped when an entry's shape
-/// changes.
-const CACHE_FORMAT: u64 = 7;
+/// changes. 8: no hash of every file name in the key; a `ScanRecord`,
+/// side files, a tree hash for a folder input, and a checksum line.
+const CACHE_FORMAT: u64 = 8;
+
+/// How the cache served the files of one run of `collect`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CacheStats {
+    /// Results taken from the cache. A content hash may have been
+    /// added, without a read of the content.
+    pub(crate) reused: usize,
+    /// Files read again because the names they can refer to changed
+    /// (see `ScanRecord::check`).
+    pub(crate) rescanned: usize,
+    /// Files with no usable cache entry (new, changed, or damaged), and
+    /// every file when there is no cache.
+    pub(crate) read: usize,
+}
+
+impl CacheStats {
+    pub(crate) fn summary(&self) -> String {
+        format!(
+            "cache: {} reused, {} re-scanned for new names, {} read",
+            self.reused, self.rescanned, self.read
+        )
+    }
+}
+
+/// How one file came out of `CacheContext::read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Served {
+    Reused,
+    Rescanned,
+    Read,
+}
+
+/// The names a text can refer to (`KnownFiles`), indexed by the hash of
+/// the word each one is looked up by (`content_scan::word_hash`).
+struct NameIndex {
+    /// A hash of every name: equal for two runs with the same names.
+    fingerprint: u64,
+    by_word: HashMap<u64, Vec<String>>,
+}
+
+impl NameIndex {
+    fn new(known: &KnownFiles) -> Self {
+        let mut fingerprint = FNV_OFFSET;
+        let mut by_word: HashMap<u64, Vec<String>> = HashMap::new();
+        for (word, name) in known.lookup_names() {
+            fingerprint = fnv64_extend(fingerprint, name.as_bytes());
+            fingerprint = fnv64_extend(fingerprint, &[0]);
+            by_word
+                .entry(content_scan::word_hash(&word))
+                .or_default()
+                .push(name);
+        }
+        for names in by_word.values_mut() {
+            names.sort();
+            names.dedup();
+        }
+        NameIndex {
+            fingerprint,
+            by_word,
+        }
+    }
+
+    /// The names looked up by a word with one of these hashes: sorted,
+    /// each once.
+    fn names_for(&self, words: &[u64]) -> Vec<String> {
+        let mut out: Vec<String> = words
+            .iter()
+            .filter_map(|w| self.by_word.get(w))
+            .flatten()
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// What a cached file's references were found against. A scan finds a
+/// reference only when a word of the text is the lookup word of a name
+/// (`KnownFiles`), so the result is the same for any set of names that
+/// agrees on the names of `words`.
+#[derive(Clone, Debug, PartialEq)]
+struct ScanRecord {
+    /// `NameIndex::fingerprint` of the run that read the file.
+    names_fp: u64,
+    /// The hashes of the words the scan looked up, sorted; `None` when
+    /// there were more than `content_scan::MAX_LOGGED_WORDS` (saturated).
+    words: Option<Vec<u64>>,
+    /// The names of that run that `words` look up, sorted.
+    names: Vec<String>,
+}
+
+/// How the names of this run differ from those a `ScanRecord` was made
+/// with.
+#[derive(Debug, PartialEq, Eq)]
+enum NameCheck {
+    /// No difference that the scan could see.
+    Same,
+    /// Only names that the scan could see were removed: drop the
+    /// references to them.
+    Removed,
+    /// A name that the scan could see was added, or the record is
+    /// saturated and the names changed: scan again.
+    Changed,
+}
+
+impl ScanRecord {
+    fn new(log: content_scan::WordLog, names: &NameIndex) -> Self {
+        let saturated = ScanRecord {
+            names_fp: names.fingerprint,
+            words: None,
+            names: Vec::new(),
+        };
+        if log.saturated {
+            return saturated;
+        }
+        let mut words: Vec<u64> = log.hashes.into_iter().collect();
+        words.sort_unstable();
+        let found = names.names_for(&words);
+        if found.len() > content_scan::MAX_LOGGED_WORDS {
+            return saturated;
+        }
+        ScanRecord {
+            names_fp: names.fingerprint,
+            words: Some(words),
+            names: found,
+        }
+    }
+
+    fn check(&self, names: &NameIndex) -> NameCheck {
+        if self.names_fp == names.fingerprint {
+            return NameCheck::Same;
+        }
+        let Some(words) = &self.words else {
+            return NameCheck::Changed;
+        };
+        let now = names.names_for(words);
+        if now == self.names {
+            NameCheck::Same
+        } else if now.iter().all(|n| self.names.binary_search(n).is_ok()) {
+            NameCheck::Removed
+        } else {
+            NameCheck::Changed
+        }
+    }
+
+    fn to_json(&self) -> JsonValue {
+        let mut o = json_support::Map::new();
+        o.insert(
+            "names_fp".to_string(),
+            JsonValue::from(format!("{:016x}", self.names_fp)),
+        );
+        o.insert(
+            "words".to_string(),
+            match &self.words {
+                None => JsonValue::Null,
+                Some(w) => JsonValue::Array(
+                    w.iter()
+                        .map(|h| JsonValue::from(format!("{h:016x}")))
+                        .collect(),
+                ),
+            },
+        );
+        o.insert("names".to_string(), str_array(&self.names));
+        JsonValue::Object(o)
+    }
+
+    fn from_json(v: &JsonValue) -> Option<Self> {
+        let hex = |x: &JsonValue| -> Option<u64> {
+            let s = x.as_str()?;
+            (s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| u64::from_str_radix(s, 16).ok())
+                .flatten()
+        };
+        let words = match v.get("words")? {
+            x if x.is_null() => None,
+            x => {
+                let w = x.as_array()?.iter().map(hex).collect::<Option<Vec<_>>>()?;
+                // Sorted and each once, as `new` writes them.
+                if w.len() > content_scan::MAX_LOGGED_WORDS || !w.is_sorted_by(|a, b| a < b) {
+                    return None;
+                }
+                Some(w)
+            }
+        };
+        let names = v
+            .get("names")?
+            .as_array()?
+            .iter()
+            .map(|n| n.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()?;
+        if !names.is_sorted_by(|a, b| a < b) {
+            return None;
+        }
+        Some(ScanRecord {
+            names_fp: hex(v.get("names_fp")?)?,
+            words,
+            names,
+        })
+    }
+}
+
+/// What was at a side file (`note_side_file`): its kind, size and
+/// modified time; `None` when nothing was there.
+type SideState = Option<(bool, u64, u64)>;
+
+fn side_state(path: &Path) -> SideState {
+    let m = fs::metadata(path).ok()?;
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| {
+            d.as_secs() * 1_000_000_000 + u64::from(d.subsec_nanos())
+        });
+    Some((m.is_file(), m.len(), mtime))
+}
+
+/// A side file's path relative to the graph's root, with `/`. `None`
+/// when it is not under the root (a reader of a decompressed copy looks
+/// beside the copy, in a temporary folder).
+fn side_rel(root: &Path, side: &Path) -> Option<String> {
+    if root.as_os_str().is_empty() {
+        return side
+            .is_relative()
+            .then(|| side.to_str().map(|s| s.replace('\\', "/")))
+            .flatten();
+    }
+    let rest = side.strip_prefix(root).ok()?;
+    rest.to_str()?;
+    Some(relative_display_path(root, side))
+}
+
+/// For a folder input (a Delta Lake or Iceberg table): a hash of the
+/// path, kind, size and modified time of every entry under it, in
+/// sorted order. A change anywhere in the table changes it.
+fn tree_fingerprint(dir: &Path) -> Option<u64> {
+    let mut h = FNV_OFFSET;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let mut entries: Vec<fs::DirEntry> = fs::read_dir(&d)
+            .ok()?
+            .collect::<std::io::Result<Vec<_>>>()
+            .ok()?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        let mut subdirs = Vec::new();
+        for e in entries {
+            let p = e.path();
+            let m = fs::symlink_metadata(&p).ok()?;
+            h = fnv64_extend(h, relative_display_path(dir, &p).as_bytes());
+            h = fnv64_extend(h, &[0, u8::from(m.is_dir()), u8::from(m.is_file())]);
+            h = fnv64_extend(h, &m.len().to_le_bytes());
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            h = fnv64_extend(h, &mtime.to_le_bytes());
+            if m.is_dir() {
+                subdirs.push(p);
+            }
+        }
+        // Walked depth first, in sorted order.
+        stack.extend(subdirs.into_iter().rev());
+    }
+    Some(h)
+}
+
+/// One cache entry, as read back.
+struct CacheEntry {
+    file: KgFile,
+    scan: ScanRecord,
+    side: Vec<(String, SideState)>,
+}
+
+fn side_to_json(side: &[(String, SideState)]) -> JsonValue {
+    JsonValue::Array(
+        side.iter()
+            .map(|(rel, state)| {
+                let mut v = vec![JsonValue::from(rel.clone())];
+                if let Some((is_file, len, mtime)) = state {
+                    v.push(JsonValue::from(*is_file));
+                    v.push(JsonValue::from(*len));
+                    v.push(JsonValue::from(*mtime));
+                }
+                JsonValue::Array(v)
+            })
+            .collect(),
+    )
+}
+
+fn side_from_json(v: &JsonValue) -> Option<Vec<(String, SideState)>> {
+    v.as_array()?
+        .iter()
+        .map(|s| {
+            let s = s.as_array()?;
+            let rel = s.first()?.as_str()?.to_string();
+            let state = match s.len() {
+                1 => None,
+                4 => Some((s[1].as_bool()?, s[2].as_u64()?, s[3].as_u64()?)),
+                _ => return None,
+            };
+            Some((rel, state))
+        })
+        .collect()
+}
+
+/// An entry is a line with the FNV-1a hash of the rest (16 hex digits),
+/// then the JSON document. A damaged entry fails the hash (or the key)
+/// and the file is read again: an entry is never trusted half way.
+fn read_cache_entry(bytes: &[u8], key: &JsonValue) -> Option<CacheEntry> {
+    let nl = bytes.iter().position(|&b| b == b'\n')?;
+    let (head, body) = (&bytes[..nl], &bytes[nl + 1..]);
+    if head.len() != 16 || !head.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let want = u64::from_str_radix(std::str::from_utf8(head).ok()?, 16).ok()?;
+    if fnv64_extend(FNV_OFFSET, body) != want {
+        return None;
+    }
+    let doc = json_support::from_str(std::str::from_utf8(body).ok()?).ok()?;
+    if doc.get("key") != Some(key) {
+        return None;
+    }
+    Some(CacheEntry {
+        file: file_from_json(doc.get("file")?)?,
+        scan: ScanRecord::from_json(doc.get("scan")?)?,
+        side: side_from_json(doc.get("side")?)?,
+    })
+}
+
+fn cache_entry_bytes(key: JsonValue, entry: &CacheEntry) -> Vec<u8> {
+    let mut doc = json_support::Map::new();
+    doc.insert("key".to_string(), key);
+    doc.insert("file".to_string(), file_to_json(&entry.file));
+    doc.insert("scan".to_string(), entry.scan.to_json());
+    doc.insert("side".to_string(), side_to_json(&entry.side));
+    let body = JsonValue::Object(doc).to_string();
+    let mut out = format!("{:016x}\n", fnv64_extend(FNV_OFFSET, body.as_bytes())).into_bytes();
+    out.extend_from_slice(body.as_bytes());
+    out
+}
+
+/// Written beside the entry and renamed, so a reader never sees half a
+/// file; a failed write only costs the next run a read.
+fn write_cache_entry(path: &Path, bytes: &[u8]) {
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    if fs::write(&tmp, bytes).is_err() || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Whether every reference list of `file` that is full
+/// (`content_scan::MAX_REFS`) still holds only names that `known` has.
+/// When a full list loses a reference, a new scan could find one that
+/// the list had no room for.
+fn full_ref_lists_keep(file: &KgFile, known: &KnownFiles) -> bool {
+    let keeps = |c: &ColumnContent| {
+        c.refs.len() < content_scan::MAX_REFS || c.refs.iter().all(|r| known.still_names(r))
+    };
+    file.text.as_ref().is_none_or(keeps)
+        && file
+            .tables
+            .iter()
+            .flat_map(|(_, cols)| cols)
+            .filter_map(|c| c.content.as_deref())
+            .all(keeps)
+}
+
+/// Drops the references to names that `known` does not have: the scan
+/// that found them ran against more names.
+fn drop_removed_refs(file: &mut KgFile, known: &KnownFiles) {
+    if let Some(t) = file.text.as_mut() {
+        t.refs.retain(|r| known.still_names(r));
+    }
+    for (_, cols) in &mut file.tables {
+        for c in cols {
+            if let Some(content) = c.content.as_deref_mut() {
+                content.refs.retain(|r| known.still_names(r));
+            }
+        }
+    }
+}
+
+/// What every file's cache lookup of one run shares.
+struct CacheContext<'a> {
+    root: &'a Path,
+    opts: &'a CollectOptions,
+    known: &'a Arc<KnownFiles>,
+    names: &'a NameIndex,
+    /// A hash of the options that change what one file reads as.
+    options: u64,
+}
+
+impl CacheContext<'_> {
+    /// One file, from the cache when its entry is good, else read (and
+    /// its entry written). `may_be_copy`: the file shares its size with
+    /// another, so it gets a content hash, as a run with no cache gives
+    /// it.
+    fn read(&self, path: &Path, may_be_copy: bool) -> (KgFile, Served) {
+        let (root, opts, known) = (self.root, self.opts, self.known);
+        let uncached = || {
+            let mut file = read_one(root, path, opts, known);
+            if may_be_copy {
+                file.hash = file_hash(path);
+            }
+            (file, Served::Read)
+        };
+        let Some(dir) = &opts.cache_dir else {
+            return uncached();
+        };
+        let rel = display_rel(root, path);
+        let Ok(meta) = fs::metadata(path) else {
+            return uncached();
+        };
+        let Some(mtime) = mtime_ns(path) else {
+            return uncached();
+        };
+        let tree = if meta.is_dir() {
+            match tree_fingerprint(path) {
+                Some(t) => Some(t),
+                None => return uncached(),
+            }
+        } else {
+            None
+        };
+        let mut key = json_support::Map::new();
+        key.insert("format".to_string(), JsonValue::from(CACHE_FORMAT));
+        key.insert("build".to_string(), JsonValue::from(build_stamp()));
+        key.insert("rel".to_string(), JsonValue::from(rel.clone()));
+        key.insert("size".to_string(), JsonValue::from(meta.len()));
+        key.insert("mtime_ns".to_string(), JsonValue::from(mtime));
+        key.insert("samples".to_string(), JsonValue::from(opts.samples));
+        key.insert(
+            "options".to_string(),
+            JsonValue::from(format!("{:016x}", self.options)),
+        );
+        if let Some(t) = tree {
+            key.insert("tree".to_string(), JsonValue::from(format!("{t:016x}")));
+        }
+        let key = JsonValue::Object(key);
+        let entry_path = dir.join(cache_entry_name(&rel));
+        let entry = fs::read(&entry_path)
+            .ok()
+            .and_then(|bytes| read_cache_entry(&bytes, &key))
+            .filter(|e| {
+                e.side
+                    .iter()
+                    .all(|(rel, state)| side_state(&root.join(rel)) == *state)
+            });
+        let mut served = Served::Read;
+        if let Some(mut entry) = entry {
+            let check = entry.scan.check(self.names);
+            served = Served::Rescanned;
+            if check == NameCheck::Same
+                || (check == NameCheck::Removed && full_ref_lists_keep(&entry.file, known))
+            {
+                // A hash is only worked out for files that share a size
+                // with another, so a cached file may not have one yet.
+                if may_be_copy && entry.file.hash.is_none() {
+                    entry.file.hash = file_hash(path);
+                    if entry.file.hash.is_some() {
+                        write_cache_entry(&entry_path, &cache_entry_bytes(key, &entry));
+                    }
+                }
+                let mut file = entry.file;
+                if !may_be_copy {
+                    file.hash = None;
+                }
+                if check == NameCheck::Removed {
+                    drop_removed_refs(&mut file, known);
+                }
+                return (file, Served::Reused);
+            }
+        }
+        let words = content_scan::WordLogGuard::new();
+        let sides = SideFileLog::new();
+        let mut file = read_one(root, path, opts, known);
+        let side_paths = sides.finish();
+        let log = words.finish();
+        if may_be_copy {
+            file.hash = file_hash(path);
+        }
+        let mut side: Vec<(String, SideState)> = Vec::new();
+        for p in &side_paths {
+            let under = if root.as_os_str().is_empty() {
+                p.is_relative()
+            } else {
+                p.starts_with(root)
+            };
+            if !under {
+                continue;
+            }
+            let Some(rel) = side_rel(root, p) else {
+                // Not a UTF-8 path: the entry could not find the file
+                // again, so none is written.
+                return (file, served);
+            };
+            if !side.iter().any(|(r, _)| *r == rel) {
+                side.push((rel, side_state(p)));
+            }
+        }
+        let entry = CacheEntry {
+            file,
+            scan: ScanRecord::new(log, self.names),
+            side,
+        };
+        write_cache_entry(&entry_path, &cache_entry_bytes(key, &entry));
+        (entry.file, served)
+    }
+}
 
 fn display_rel(root: &Path, path: &Path) -> String {
     if root.as_os_str().is_empty() {
@@ -527,75 +1094,6 @@ fn same_size_paths(paths: &[PathBuf]) -> HashSet<PathBuf> {
         .flatten()
         .cloned()
         .collect()
-}
-
-fn read_one_cached(
-    root: &Path,
-    path: &Path,
-    opts: &CollectOptions,
-    known: &Arc<KnownFiles>,
-    names: u64,
-    may_be_copy: bool,
-) -> KgFile {
-    let Some(dir) = &opts.cache_dir else {
-        let mut file = read_one(root, path, opts, known);
-        if may_be_copy {
-            file.hash = file_hash(path);
-        }
-        return file;
-    };
-    let rel = display_rel(root, path);
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let Some(mtime) = mtime_ns(path) else {
-        let mut file = read_one(root, path, opts, known);
-        if may_be_copy {
-            file.hash = file_hash(path);
-        }
-        return file;
-    };
-    let mut key = json_support::Map::new();
-    key.insert("format".to_string(), JsonValue::from(CACHE_FORMAT));
-    key.insert("build".to_string(), JsonValue::from(build_stamp()));
-    key.insert("rel".to_string(), JsonValue::from(rel.clone()));
-    key.insert("size".to_string(), JsonValue::from(size));
-    key.insert("mtime_ns".to_string(), JsonValue::from(mtime));
-    key.insert("samples".to_string(), JsonValue::from(opts.samples));
-    key.insert(
-        "names".to_string(),
-        JsonValue::from(format!("{names:016x}")),
-    );
-    let key = JsonValue::Object(key);
-    let entry_path = dir.join(cache_entry_name(&rel));
-    let cached = fs::read_to_string(&entry_path)
-        .ok()
-        .and_then(|text| json_support::from_str(&text).ok())
-        .and_then(|doc| {
-            (doc.get("key") == Some(&key))
-                .then(|| doc.get("file").and_then(file_from_json))
-                .flatten()
-        });
-    let hit = cached.is_some();
-    let mut file = cached.unwrap_or_else(|| read_one(root, path, opts, known));
-    // A hash is only worked out for files that share a size with
-    // another, so a cached file may not have one yet.
-    let hashed_now = may_be_copy && file.hash.is_none();
-    if hashed_now {
-        file.hash = file_hash(path);
-    }
-    if !hit || hashed_now {
-        let mut doc = json_support::Map::new();
-        doc.insert("key".to_string(), key);
-        doc.insert("file".to_string(), file_to_json(&file));
-        // Written beside the entry and renamed, so a reader never sees
-        // half a file; a failed write only costs the next run a re-read.
-        let tmp = entry_path.with_extension(format!("tmp{}", std::process::id()));
-        if fs::write(&tmp, JsonValue::Object(doc).to_string()).is_ok()
-            && fs::rename(&tmp, &entry_path).is_err()
-        {
-            let _ = fs::remove_file(&tmp);
-        }
-    }
-    file
 }
 
 /// Removes cache entries no file of this run owns (a file that was
@@ -13105,12 +13603,13 @@ pub(crate) fn prepare_generated_dir(dir: &Path) -> Result<()> {
         }
     }
     fs::create_dir_all(dir).with_context(|| format!("failed to create {dir:?}"))?;
-    fs::write(
-            dir.join(MARKER_FILE),
-            "Generated by sniff-rs graph. Directory walks skip this folder, and re-running the graph may replace its contents.\n",
+    remove_stale_temp_files(dir);
+    write_atomically(&dir.join(MARKER_FILE), |out| {
+        use std::io::Write;
+        out.write_all(
+            b"Generated by sniff-rs graph. Directory walks skip this folder, and re-running the graph may replace its contents.\n",
         )
-        .with_context(|| format!("failed to write into {dir:?}"))?;
-    Ok(())
+    })
 }
 
 /// Write an Obsidian vault: one note per node, linked with
@@ -13133,7 +13632,10 @@ pub(crate) fn write_obsidian(kg: &KnowledgeGraph, dir: &Path) -> Result<usize> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).with_context(|| format!("failed to create {parent:?}"))?;
         }
-        fs::write(&path, body).with_context(|| format!("failed to write {path:?}"))
+        write_atomically(&path, |out| {
+            use std::io::Write;
+            out.write_all(body.as_bytes())
+        })
     };
     let mut written = 0;
     for (i, n) in kg.nodes.iter().enumerate() {
@@ -13428,11 +13930,12 @@ pub(crate) fn write_obsidian(kg: &KnowledgeGraph, dir: &Path) -> Result<usize> {
     });
     let obsidian = dir.join(".obsidian");
     fs::create_dir_all(&obsidian).with_context(|| format!("failed to create {obsidian:?}"))?;
-    fs::write(
-        obsidian.join("graph.json"),
-        json_support::to_pretty_string(&config),
-    )
-    .with_context(|| format!("failed to write {obsidian:?}"))?;
+    remove_stale_temp_files(&obsidian);
+    let config = json_support::to_pretty_string(&config);
+    write_atomically(&obsidian.join("graph.json"), |out| {
+        use std::io::Write;
+        out.write_all(config.as_bytes())
+    })?;
     Ok(written)
 }
 
