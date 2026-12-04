@@ -7,6 +7,28 @@ All notable changes to sniff-rs are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- `sniff-rs agent init [DIR]`, `sniff-rs agent install` and
+  `sniff-rs agent print`: write the `sniff-rs mcp` server entry and a short
+  instruction text into the configuration of Claude Code, Cursor, Codex,
+  Gemini CLI, VS Code and Windsurf. `init` writes into a project
+  (`.mcp.json`, `.claude/skills/sniff-rs/SKILL.md`, `.cursor/mcp.json`,
+  `.cursor/rules/sniff-rs.mdc`, a block in `AGENTS.md`,
+  `.gemini/settings.json`, a block in `GEMINI.md`, `.vscode/mcp.json`, a
+  block in `.github/copilot-instructions.md`). `install` writes into the
+  home directory, only for an assistant whose configuration directory
+  exists: the Claude Code skill and `claude mcp add --scope user` (run
+  when `claude` is on `PATH`, else printed), `~/.cursor/mcp.json`, a block
+  in `~/.codex/config.toml`, `~/.gemini/settings.json`, and the Windsurf
+  file that its documentation now names (`~/.config/devin/mcp_config.json`).
+  For VS Code it prints a `code --add-mcp` command. `--assistant`,
+  `--dry-run` and `--uninstall` work with both. Each file gets one output
+  line (`created`, `updated`, `unchanged`, `removed`, `kept`, `skipped`),
+  and a second run changes nothing. A JSON file keeps its other keys in
+  their order, gets a `.sniff-rs-backup` copy before its first rewrite,
+  and gets its old bytes back from `--uninstall` when nothing else in it
+  changed; a JSON file with comments is refused, not changed. `--help`, the usage text and the shell
+  completions name the new command. The output of every other command is
+  unchanged.
 - `sniff-rs mcp [INPUT]`: a read-only Model Context Protocol server on
   standard input and output, so that an AI assistant (Claude Code, Cursor,
   Codex, Gemini CLI and others) can query the knowledge graph. Its tools

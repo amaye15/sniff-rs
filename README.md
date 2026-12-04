@@ -185,7 +185,7 @@ way always wins.
   `~/.cursor/mcp.json` for every project:
 
   ```json
-  {"mcpServers": {"sniff-rs": {"command": "sniff-rs", "args": ["mcp"]}}}
+  {"mcpServers": {"sniff-rs": {"type": "stdio", "command": "sniff-rs", "args": ["mcp"]}}}
   ```
 
 - Codex: `codex mcp add sniff-rs -- sniff-rs mcp`, or put this in
@@ -207,6 +207,58 @@ way always wins.
 What a tool returns goes to the assistant's model. Serve only a folder
 whose contents you would show it. `sniff-rs mcp --help` lists every
 option.
+
+**Let sniff-rs write the configuration.** `sniff-rs agent` writes the
+server entry and a short instruction text (what sniff-rs is, when to use
+it, its tools, the CLI commands, and why to read the `evidence` of a
+link) for each assistant. It writes nothing unless you run it.
+
+```bash
+sniff-rs agent init                # into this project (or: init DIR)
+sniff-rs agent install             # into your own configuration in the home directory
+sniff-rs agent install --dry-run   # show the changes, and write nothing
+sniff-rs agent init --uninstall    # remove what init wrote
+sniff-rs agent print               # show the instruction text
+```
+
+| Assistant | `init` (project) | `install` (home) |
+|---|---|---|
+| `claude` | `.mcp.json`, `.claude/skills/sniff-rs/SKILL.md` | `~/.claude/skills/sniff-rs/SKILL.md`, and it runs `claude mcp add --scope user sniff-rs -- sniff-rs mcp` (when `claude` is not on `PATH`, it prints the command) |
+| `cursor` | `.cursor/mcp.json`, `.cursor/rules/sniff-rs.mdc` | `~/.cursor/mcp.json` |
+| `codex` | a block in `AGENTS.md` | a `[mcp_servers.sniff-rs]` block in `~/.codex/config.toml` |
+| `gemini` | `.gemini/settings.json`, a block in `GEMINI.md` | `~/.gemini/settings.json` |
+| `vscode` | `.vscode/mcp.json`, a block in `.github/copilot-instructions.md` | nothing: it prints a `code --add-mcp` command |
+| `windsurf` | nothing | `~/.config/devin/mcp_config.json` (Windows: `%APPDATA%\devin\mcp_config.json`) |
+
+- `--assistant claude,codex` limits a command to some assistants. `install`
+  changes only an assistant whose configuration directory exists.
+- Each command prints one line for each file: `created`, `updated`,
+  `unchanged`, `removed`, `kept` (a file of ours that you edited) or
+  `skipped` with the reason. A second run prints `unchanged`. The exit
+  status is 1 when a problem stopped a change.
+- A JSON file gets only the `"sniff-rs"` key, written with 2-space
+  indentation. The other keys stay in their order. Before the first
+  rewrite of a file, sniff-rs keeps a copy as `FILE.sniff-rs-backup`.
+  When nothing else in the file changed after that, `--uninstall` gives
+  the old bytes back and removes the copy. A JSON file with comments or a
+  trailing comma is not changed: the line shows the entry to add by hand.
+- Markdown and TOML text goes between `sniff-rs:begin` and `sniff-rs:end`
+  marker lines. `--uninstall` removes the block, and our own files
+  (`SKILL.md`, `sniff-rs.mdc`) when you did not edit them.
+- `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME` and
+  `XDG_CONFIG_HOME` move these places, as the documentation of each
+  assistant says. The Windsurf path is the one that its current
+  documentation names; older Windsurf builds read
+  `~/.codeium/windsurf/mcp_config.json`.
+- `init` does not follow a symbolic link.
+
+The entry runs `sniff-rs` by name. An editor that you start from a
+desktop menu, not from a shell, may not see the `PATH` of your shell, and
+then it cannot find `sniff-rs`. In that case, change
+`"command": "sniff-rs"` (or `command = "sniff-rs"`) to the absolute path
+that `command -v sniff-rs` prints (`where sniff-rs` on Windows). A later
+`agent init` or `agent install` keeps an entry whose command is a path to
+`sniff-rs` and whose first argument is `mcp`.
 
 ## Install
 
