@@ -2583,12 +2583,18 @@ fn last_name(path: &[u8]) -> &[u8] {
 #[test]
 fn fuzz_ignore_file() {
     let paths = ignore_paths();
-    fuzz("ignore_file", &ignore_seeds(), IGNORE_TOKENS, true, |input| {
-        let rules = crate::ignore_rules::RuleList::parse(input);
-        for (i, p) in paths.iter().enumerate() {
-            let _ = rules.decide(p, last_name(p), i % 2 == 0);
-        }
-    });
+    fuzz(
+        "ignore_file",
+        &ignore_seeds(),
+        IGNORE_TOKENS,
+        true,
+        |input| {
+            let rules = crate::ignore_rules::RuleList::parse(input);
+            for (i, p) in paths.iter().enumerate() {
+                let _ = rules.decide(p, last_name(p), i % 2 == 0);
+            }
+        },
+    );
 }
 
 #[test]

@@ -15,13 +15,12 @@
 //!   bytes only.
 //! - An unclosed `[`, an unknown `[:name:]` and a pattern that ends in a
 //!   backslash never match.
-//! - Only the part of a pattern after its first wildcard goes to the glob
-//!   matcher, so `a**/b` has a `**` "at the start" (it matches `ab`, `a/b`
-//!   and `ax/y/b`).
+//! - `**` is special only after the start of the pattern or a `/`, and
+//!   before its end, a `/` or `\/`. Any other run of stars is one `*`: so
+//!   `a**/b` is `a*/b` (git 2.52, checked by the oracle).
 //!
-//! The matcher runs the pattern as a set of states over the path, so one
-//! match costs at most (pattern length x path length) steps. A pattern with
-//! many `*` is never exponential.
+//! The matcher runs the pattern as a set of states over the path, so a
+//! pattern with many `*` is never exponential.
 
 use std::fs;
 use std::io::Read;
@@ -55,8 +54,12 @@ enum Tok {
     Star,
     /// `**` at the end, or before `\/`: any bytes, `/` too.
     AnyStar,
-    /// `**/` (the slash included): nothing, or any bytes that end in `/`.
-    Dirs,
+    /// The start of `**/` (the slash included), which matches nothing, or
+    /// any bytes that end in `/`. It reads no byte: it goes on to
+    /// `DirsLoop`, or skips `DirsLoop` (no folder at all).
+    DirsStart,
+    /// The rest of `**/`: any bytes, and a `/` to end.
+    DirsLoop,
 }
 
 fn set_has(set: &[u64; 4], b: u8) -> bool {
@@ -144,7 +147,7 @@ fn parse_class(p: &[u8], at: usize) -> Option<([u64; 4], usize)> {
             if e >= p.len() {
                 return None;
             }
-            if e < s + 1 || p[e - 1] != b':' {
+            if e <= s || p[e - 1] != b':' {
                 // Not `[:name:]`: the `[` is an ordinary member.
                 set_add(&mut set, b'[');
                 c = b'[';
@@ -176,6 +179,13 @@ fn parse_class(p: &[u8], at: usize) -> Option<([u64; 4], usize)> {
 /// Compiles a glob, as git's `wildmatch` reads it with `WM_PATHNAME`.
 /// `None` means a pattern that never matches.
 fn compile(p: &[u8]) -> Option<Vec<Tok>> {
+    compile_after(p, None)
+}
+
+/// Compiles the part of a pattern after its literal start. `before` is the
+/// last byte of that start (`None` when there is none): it decides whether
+/// a `**` at the start of `p` follows a `/`.
+fn compile_after(p: &[u8], before: Option<u8>) -> Option<Vec<Tok>> {
     let mut toks = Vec::new();
     let mut i = 0;
     while i < p.len() {
@@ -201,14 +211,18 @@ fn compile(p: &[u8]) -> Option<Vec<Tok>> {
                 }
                 // `**` is special only after the start or a `/`, and before
                 // the end, a `/` or `\/`. Any other run of stars is one `*`.
-                let after_slash = i == 0 || p[i - 1] == b'/';
+                let after_slash = match i {
+                    0 => before.is_none_or(|b| b == b'/'),
+                    _ => p[i - 1] == b'/',
+                };
                 if j - i >= 2 && after_slash && j == p.len() {
                     toks.push(Tok::AnyStar);
                     i = j;
                 } else if j - i >= 2 && after_slash && p[j] == b'/' {
                     // `**/**/` matches what one `**/` matches.
-                    if toks.last() != Some(&Tok::Dirs) {
-                        toks.push(Tok::Dirs);
+                    if toks.last() != Some(&Tok::DirsLoop) {
+                        toks.push(Tok::DirsStart);
+                        toks.push(Tok::DirsLoop);
                     }
                     i = j + 1;
                 } else if j - i >= 2 && after_slash && p[j] == b'\\' && p.get(j + 1) == Some(&b'/')
@@ -231,14 +245,27 @@ fn compile(p: &[u8]) -> Option<Vec<Tok>> {
 
 /// Adds the states that an empty match reaches from the states in
 /// `lo..=hi`, and returns the new highest state. An empty match only moves
-/// a state to the next one, so one forward pass is enough.
+/// a state forward (one state, or two from `DirsStart`), so one forward
+/// pass is enough.
 fn close(toks: &[Tok], states: &mut [bool], lo: usize, hi: usize) -> usize {
     let mut hi = hi;
     let mut i = lo;
     while i <= hi && i < toks.len() {
-        if states[i] && matches!(toks[i], Tok::Star | Tok::AnyStar | Tok::Dirs) {
-            states[i + 1] = true;
-            hi = hi.max(i + 1);
+        if states[i] {
+            match toks[i] {
+                // A star can match nothing.
+                Tok::Star | Tok::AnyStar => {
+                    states[i + 1] = true;
+                    hi = hi.max(i + 1);
+                }
+                // `**/`: the loop, or no folder at all.
+                Tok::DirsStart => {
+                    states[i + 1] = true;
+                    states[i + 2] = true;
+                    hi = hi.max(i + 2);
+                }
+                _ => {}
+            }
         }
         i += 1;
     }
@@ -253,7 +280,8 @@ fn step(tok: &Tok, c: u8) -> (bool, bool) {
         Tok::Class(set) => (false, c != b'/' && set_has(set, c)),
         Tok::Star => (c != b'/', false),
         Tok::AnyStar => (true, false),
-        Tok::Dirs => (true, c == b'/'),
+        Tok::DirsStart => (false, false),
+        Tok::DirsLoop => (true, c == b'/'),
     }
 }
 
@@ -346,13 +374,13 @@ impl Pattern {
             p.to_vec()
         };
         let literal = literal_len(&text);
-        let ends_with = basename
-            && text.first() == Some(&b'*')
-            && literal_len(&text[1..]) == text.len() - 1;
+        let ends_with =
+            basename && text.first() == Some(&b'*') && literal_len(&text[1..]) == text.len() - 1;
         let glob = if basename {
             compile(&text)
         } else {
-            compile(&text[literal..])
+            let before = literal.checked_sub(1).map(|k| text[k]);
+            compile_after(&text[literal..], before)
         };
         Pattern {
             negated,
@@ -662,9 +690,7 @@ impl IgnoreRules {
     pub(crate) fn enter(&mut self, dir: &Path, rel: &str) {
         let git_root = is_work_tree_root(dir);
         let mut lists = Vec::new();
-        if git_root
-            && let Some(rules) = info_exclude_path(dir).and_then(|p| read_rules(&p, true))
-        {
+        if git_root && let Some(rules) = info_exclude_path(dir).and_then(|p| read_rules(&p, true)) {
             lists.push((Source::Exclude, rules));
         }
         lists.extend(folder_lists(dir, true));
@@ -879,11 +905,15 @@ mod tests {
     fn other_double_stars_are_single_stars() {
         assert!(ignored("x**y\n", "xaby"));
         assert!(!ignored("q/x**y\n", "q/xa/by"));
-        // ... except right after the literal start of a path pattern: git
-        // matches only the rest of the pattern with wildmatch, and there
-        // the `**` is at the start.
-        assert!(ignored("q/x**/y\n", "q/xa/b/y"));
-        assert!(ignored("q/x**\n", "q/xa/b"));
+        // Also right after the literal start of a path pattern (git 2.52
+        // keeps q/xa/b/y for `q/x**/y`; the oracle checks it).
+        assert!(!ignored("q/x**/y\n", "q/xa/b/y"));
+        assert!(ignored("q/x**/y\n", "q/xa/y"));
+        assert!(!ignored("q/x**\n", "q/xa/b"));
+        assert!(ignored("q/x**\n", "q/xa"));
+        // After a `/` it is special.
+        assert!(ignored("q/**/y\n", "q/xa/b/y"));
+        assert!(!ignored("q/**/y\n", "q/xy"));
     }
 
     #[test]
@@ -926,10 +956,8 @@ mod tests {
 
     impl Tree {
         fn new(name: &str) -> Tree {
-            let dir = std::env::temp_dir().join(format!(
-                "sniff-ignore-rules-{name}-{}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("sniff-ignore-rules-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Tree(dir)
@@ -1069,7 +1097,12 @@ mod tests {
         // The outer .gitignore stops at inner/; the .sniff-rs-ignore does not.
         assert_eq!(
             walk(&t.0),
-            [".gitignore", ".sniff-rs-ignore", "inner/a.csv", "inner/a.txt"]
+            [
+                ".gitignore",
+                ".sniff-rs-ignore",
+                "inner/a.csv",
+                "inner/a.txt"
+            ]
         );
     }
 
@@ -1198,7 +1231,6 @@ mod tests {
                         if p_ch == 0 {
                             return ABORT_ALL;
                         }
-                        let mut skip_to_cond = false;
                         if p_ch == b'\\' {
                             pi += 1;
                             p_ch = at(p, pi);
@@ -1235,13 +1267,12 @@ mod tests {
                             if at(p, pi) == 0 {
                                 return ABORT_ALL;
                             }
-                            if pi < s + 1 || p[pi - 1] != b':' {
+                            if pi <= s || p[pi - 1] != b':' {
                                 pi = s - 2;
                                 p_ch = b'[';
                                 if t_ch == p_ch {
                                     matched = true;
                                 }
-                                skip_to_cond = true;
                             } else {
                                 let mut set = [0u64; 4];
                                 if !named_class(&p[s..pi - 1], &mut set) {
@@ -1255,7 +1286,6 @@ mod tests {
                         } else if t_ch == p_ch {
                             matched = true;
                         }
-                        let _ = skip_to_cond;
                         prev_ch = p_ch;
                         pi += 1;
                         p_ch = at(p, pi);

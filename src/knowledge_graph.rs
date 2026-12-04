@@ -217,11 +217,7 @@ fn select_paths(
                     && !looks_like_own_output(p)
             })
             .collect();
-        Ok((
-            input.to_path_buf(),
-            files,
-            rules.map_or(0, |r| r.skipped),
-        ))
+        Ok((input.to_path_buf(), files, rules.map_or(0, |r| r.skipped)))
     } else if input.is_file() {
         Ok((
             input.parent().map(Path::to_path_buf).unwrap_or_default(),
@@ -12340,10 +12336,10 @@ pub(crate) mod config {
                 origin,
             )?;
             if let Some(c) = g.get("ignore") {
-                cfg.ignore = Some(
-                    c.as_bool()
-                        .ok_or_else(|| anyhow!("{origin}: [graph] ignore must be true or false"))?,
-                );
+                cfg.ignore =
+                    Some(c.as_bool().ok_or_else(|| {
+                        anyhow!("{origin}: [graph] ignore must be true or false")
+                    })?);
             }
             cfg.include = strings(g.get("include"), "[graph] include", origin)?;
             cfg.exclude = strings(g.get("exclude"), "[graph] exclude", origin)?;

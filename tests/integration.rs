@@ -22866,9 +22866,7 @@ fn graph_ignore_rules_can_be_turned_off_in_the_config_file() {
     std::fs::write(&config, r#"{"graph": {"ignore": "no"}}"#).unwrap();
     let out = run_graph(&["graph", data.to_str().unwrap(), "--list-files"]);
     assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("[graph] ignore must be true or false")
-    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[graph] ignore must be true or false"));
 }
 
 #[test]
@@ -22925,12 +22923,20 @@ fn graph_queries_and_mcp_honour_the_ignore_rules_of_a_directory() {
     // The MCP server and its rebuild tool.
     let mut server = McpServer::start(&[d, "--no-ignore"]);
     server.initialize("2025-06-18");
-    let reply = server.call(1, "neighbors", serde_json::json!({"node": "build/output.csv"}));
+    let reply = server.call(
+        1,
+        "neighbors",
+        serde_json::json!({"node": "build/output.csv"}),
+    );
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     assert!(server.finish().success());
     let mut server = McpServer::start(&[d]);
     server.initialize("2025-06-18");
-    let reply = server.call(1, "neighbors", serde_json::json!({"node": "build/output.csv"}));
+    let reply = server.call(
+        1,
+        "neighbors",
+        serde_json::json!({"node": "build/output.csv"}),
+    );
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     let reply = server.call(2, "neighbors", serde_json::json!({"node": "orders.csv"}));
     assert_eq!(reply["result"]["isError"], false, "{reply}");
