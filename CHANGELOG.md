@@ -17,6 +17,7 @@ All notable changes to sniff-rs are documented here. Format follows
   `--output-format json` document as structured content. `INPUT` is a
   folder (graphed in memory on a background thread, so the server answers
   at once) or a `graph.json` (read again when it changes); the default is
+  the folder in `CLAUDE_PROJECT_DIR` when that is set and not empty, else
   the current folder. The server speaks MCP 2024-11-05, 2025-03-26,
   2025-06-18 and 2025-11-25 (with the `initialize` handshake) and
   2026-07-28 (with `server/discover` and the revision in each request).

@@ -145,7 +145,7 @@ output. An AI assistant starts it and asks the knowledge graph questions
 through its tools. The server only reads: no tool changes a file.
 
 ```bash
-sniff-rs mcp                  # serve the current folder, graphed in memory
+sniff-rs mcp                  # serve $CLAUDE_PROJECT_DIR, else the current folder
 sniff-rs mcp ./data.graph     # serve a graph that `sniff-rs graph` wrote
 ```
 
@@ -171,9 +171,12 @@ and `min_score`, which replace the `--relation`, `--confidence` and
 again when it changes. The server speaks MCP 2024-11-05, 2025-03-26,
 2025-06-18, 2025-11-25 and 2026-07-28.
 
-**Register it.** Each command below starts `sniff-rs mcp` in the folder
-where the assistant runs. To serve another folder, add its path after
-`mcp` (for example `"args": ["mcp", "/path/to/data"]`).
+**Register it.** With no folder named, the server serves the folder in
+the `CLAUDE_PROJECT_DIR` environment variable when it is set and not
+empty (Claude Code sets it to the project root), else the folder where
+the assistant starts it. To serve another folder, add its path after
+`mcp` (for example `"args": ["mcp", "/path/to/data"]`): a path given this
+way always wins.
 
 - Claude Code: `claude mcp add sniff-rs -- sniff-rs mcp`. Add
   `--scope project` to write it to `.mcp.json` for everyone on the

@@ -20575,17 +20575,23 @@ USAGE:
 
     <INPUT> is a directory, which is graphed in memory on a background
     thread, or a graph.json from `sniff-rs graph` (or the folder that holds
-    it), which is read again when it changes. The default is the current
-    directory. A single data file or a dictionary is refused.
+    it), which is read again when it changes. Without <INPUT>, it serves
+    the folder in the CLAUDE_PROJECT_DIR environment variable when that is
+    set and not empty (Claude Code sets it to the project root for the
+    servers it starts), else the current directory. A given <INPUT> always
+    wins. A single data file or a dictionary is refused.
 
     It speaks MCP 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 and
-    2026-07-28. To register it with Claude Code:
+    2026-07-28. An `initialize` agrees on 2025-11-25 or older; a client of
+    2026-07-28 names its revision in each request. To register it with
+    Claude Code:
         claude mcp add sniff-rs -- sniff-rs mcp
     A file or directory literally named "mcp" needs a "./" prefix to be
     profiled instead of starting this server.
 
 ARGS:
-    [INPUT]                 Directory or graph.json to serve (default: .)
+    [INPUT]                 Directory or graph.json to serve (default:
+                            $CLAUDE_PROJECT_DIR if set, else .)
 
 OPTIONS:
         --samples <N>           Sample values per column when graphing a

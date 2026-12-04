@@ -21539,8 +21539,18 @@ struct McpServer {
 
 impl McpServer {
     fn start(args: &[&str]) -> McpServer {
+        McpServer::start_with(args, &[], &std::env::current_dir().unwrap())
+    }
+
+    /// Starts the server with these environment variables, in `cwd`.
+    /// `CLAUDE_PROJECT_DIR` is removed unless `env` sets it, so the
+    /// environment that runs the tests does not change them.
+    fn start_with(args: &[&str], env: &[(&str, &str)], cwd: &std::path::Path) -> McpServer {
         use std::io::BufRead as _;
-        let mut child = Command::new(bin())
+        let mut command = Command::new(bin());
+        command.env_remove("CLAUDE_PROJECT_DIR");
+        command.envs(env.iter().copied()).current_dir(cwd);
+        let mut child = command
             .arg("mcp")
             .args(args)
             .stdin(std::process::Stdio::piped())
@@ -21656,7 +21666,7 @@ fn cli_text(args: &[&str]) -> String {
 }
 
 #[test]
-fn mcp_initialize_echoes_a_known_revision_and_offers_the_newest_otherwise() {
+fn mcp_initialize_echoes_a_legacy_revision_and_offers_2025_11_25_otherwise() {
     let dir = fixture("edge_knowledge_graph");
     let mut server = McpServer::start(&[dir.to_str().unwrap()]);
     let reply = server.initialize("2025-06-18");
@@ -21671,10 +21681,46 @@ fn mcp_initialize_echoes_a_known_revision_and_offers_the_newest_otherwise() {
     assert!(result.get("resultType").is_none());
     assert!(server.finish().success());
 
-    let mut server = McpServer::start(&[dir.to_str().unwrap()]);
-    let reply = server.initialize("1999-01-01");
-    assert_eq!(reply["result"]["protocolVersion"], "2026-07-28");
+    // An unknown revision, and the modern one (which has no handshake), get
+    // the newest revision with `initialize`.
+    for asked in ["1999-01-01", "2026-07-28"] {
+        let mut server = McpServer::start(&[dir.to_str().unwrap()]);
+        let reply = server.initialize(asked);
+        assert_eq!(reply["result"]["protocolVersion"], "2025-11-25", "{asked}");
+        assert!(reply["result"].get("resultType").is_none(), "{asked}");
+        assert!(server.finish().success());
+    }
+}
+
+/// The `input` field of `rank` over the MCP server started with
+/// `CLAUDE_PROJECT_DIR` set to `project_dir`, in `cwd`, with `args`.
+fn mcp_rank_input(project_dir: &str, cwd: &std::path::Path, args: &[&str]) -> serde_json::Value {
+    let mut server = McpServer::start_with(args, &[("CLAUDE_PROJECT_DIR", project_dir)], cwd);
+    server.initialize("2025-06-18");
+    let reply = server.call(1, "rank", serde_json::json!({"top": 1}));
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let input = reply["result"]["structuredContent"]["input"].clone();
     assert!(server.finish().success());
+    input
+}
+
+#[test]
+fn mcp_with_no_input_serves_the_claude_project_dir_else_the_current_folder() {
+    let project = fixture("edge_knowledge_graph");
+    let p = project.to_str().unwrap();
+    // Run from another folder, as an assistant may.
+    let elsewhere = fixture("edge_graph_code");
+    assert_eq!(mcp_rank_input(p, &elsewhere, &[]), p);
+    // An empty value counts as not set: the current folder is served.
+    assert_eq!(mcp_rank_input("", &project, &[]), ".");
+}
+
+#[test]
+fn mcp_an_explicit_input_wins_over_the_claude_project_dir() {
+    let project = fixture("edge_graph_code");
+    let given = fixture("edge_knowledge_graph");
+    let g = given.to_str().unwrap();
+    assert_eq!(mcp_rank_input(project.to_str().unwrap(), &project, &[g]), g);
 }
 
 #[test]

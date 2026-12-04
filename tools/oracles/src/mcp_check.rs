@@ -1049,23 +1049,28 @@ fn raw_lines(bin: &str, input: &str) -> Result<Report, String> {
     let r = s.ask(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)?;
     rep.expect(r["result"] == json!({}), || format!("early ping: {r}"));
 
-    // Version negotiation: each revision is echoed; an unknown one gets the
-    // newest.
-    for rev in REVISIONS {
-        let r = s.ask(&init_line(3, rev))?;
-        rep.expect(r["result"]["protocolVersion"] == json!(rev), || {
-            format!("initialize {rev}: {r}")
+    // Version negotiation: `initialize` selects legacy semantics (2026-07-28,
+    // "Backward Compatibility"), so a legacy revision is echoed, and the
+    // modern one or an unknown one gets 2025-11-25, the newest revision with
+    // the handshake. No answer to `initialize` has modern fields.
+    for asked in REVISIONS
+        .iter()
+        .copied()
+        .chain(["1999-01-01", "2099-01-01"])
+    {
+        let want = if asked < "2026-07-28" && REVISIONS.contains(&asked) {
+            asked
+        } else {
+            "2025-11-25"
+        };
+        let r = s.ask(&init_line(3, asked))?;
+        rep.expect(r["result"]["protocolVersion"] == json!(want), || {
+            format!("initialize {asked}: want {want}, got {r}")
         });
-        let modern = r["result"].get("resultType").is_some();
-        rep.expect(modern == (rev == "2026-07-28"), || {
-            format!("initialize {rev}: resultType present is {modern}")
+        rep.expect(r["result"].get("resultType").is_none(), || {
+            format!("initialize {asked}: a resultType")
         });
     }
-    let r = s.ask(&init_line(4, "1999-01-01"))?;
-    rep.expect(
-        r["result"]["protocolVersion"] == json!("2026-07-28"),
-        || format!("initialize 1999-01-01: {r}"),
-    );
 
     // The rest runs in a 2025-11-25 session.
     s.ask(&init_line(5, "2025-11-25"))?;

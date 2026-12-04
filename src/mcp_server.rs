@@ -148,7 +148,7 @@ pub(crate) fn run_mcp(raw: &[String]) -> Result<()> {
         }
         i += 1;
     }
-    let input = input.unwrap_or_else(|| PathBuf::from("."));
+    let input = input.unwrap_or_else(|| default_input(std::env::var_os("CLAUDE_PROJECT_DIR")));
     let mut server = Server::start(input, samples, filter)?;
     eprintln!(
         "sniff-rs mcp: serving {} on standard input and output (MCP {})",
@@ -158,6 +158,17 @@ pub(crate) fn run_mcp(raw: &[String]) -> Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     server.serve(stdin.lock(), &mut stdout)
+}
+
+/// `INPUT` when the command line gives none: the value of
+/// `CLAUDE_PROJECT_DIR` when it is set and not empty, else `.`. Claude Code
+/// sets that variable to the project root for the servers it starts, and
+/// it does not promise to start them in that folder.
+fn default_input(project_dir: Option<std::ffi::OsString>) -> PathBuf {
+    match project_dir {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from("."),
+    }
 }
 
 /// Where the graph comes from.
@@ -567,8 +578,11 @@ impl Server {
         }
     }
 
-    /// The legacy handshake. A revision this server speaks is echoed;
-    /// another one gets the newest revision.
+    /// The legacy handshake. A legacy revision this server speaks is
+    /// echoed. Any other, unknown or modern, gets 2025-11-25, the newest
+    /// revision with `initialize`: in the words of 2026-07-28, "an
+    /// `initialize` request selects legacy semantics ... as specified by
+    /// the negotiated legacy protocol version".
     fn initialize(&mut self, id: &str, params: &json_support::Map, in_batch: bool) -> String {
         if in_batch {
             return error_line(
@@ -586,7 +600,9 @@ impl Server {
                 None,
             );
         };
-        let rev = Rev::parse(requested).unwrap_or(Rev::NEWEST);
+        let rev = Rev::parse(requested)
+            .filter(|r| !r.modern())
+            .unwrap_or(Rev::NEWEST_LEGACY);
         self.session = Some(rev);
         let mut result = json_support::Map::new();
         result.insert("protocolVersion".to_string(), JsonValue::from(rev.0));
@@ -1948,6 +1964,17 @@ mod tests {
             raw_elements(r#"[ {"id":1} , 2,"x" ,[3]]"#),
             vec![r#"{"id":1}"#, "2", r#""x""#, "[3]"]
         );
+    }
+
+    #[test]
+    fn the_default_input_is_the_claude_project_dir_else_the_current_folder() {
+        use std::ffi::OsString;
+        assert_eq!(
+            default_input(Some(OsString::from("/work/project"))),
+            PathBuf::from("/work/project")
+        );
+        assert_eq!(default_input(Some(OsString::new())), PathBuf::from("."));
+        assert_eq!(default_input(None), PathBuf::from("."));
     }
 
     #[test]

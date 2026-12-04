@@ -65,10 +65,30 @@ request) in the same process.
 
 ### Lifecycle and negotiation
 
-- `initialize`: a revision the server speaks is echoed. Any other gets the
-  newest, 2026-07-28 (the planner's decision; the legacy rule says "the
-  latest version supported by the server"). The agreed revision holds for
-  the requests that name none. A second `initialize` agrees again.
+- `initialize`: a legacy revision the server speaks (2024-11-05 to
+  2025-11-25) is echoed. Any other revision gets 2025-11-25, the newest
+  revision with the handshake: an unknown one (the planner's decision: a
+  client that sends `initialize` is a handshake-era client), and also
+  2026-07-28. The 2026-07-28 page `basic/versioning`, section "Backward
+  Compatibility with Initialization-Based Versions", says:
+
+  > A dual-era **server** selects its behavior from how the client opens:
+  >
+  > * A request carrying modern per-request `_meta` is served statelessly
+  >   according to this revision.
+  > * An `initialize` request selects legacy semantics, scoped to the stdio
+  >   process (stdio) or the session (HTTP), as specified by the negotiated
+  >   legacy protocol version.
+
+  and its compatibility matrix says, for a legacy client and a dual-era
+  server: "Works. The server answers `initialize` and serves the client
+  according to the negotiated legacy revision." The page has no sentence
+  on which revision answers an `initialize` that names one the server does
+  not speak; both passages say that the answer is a legacy revision. So
+  no answer to `initialize` carries the modern fields. (Before this
+  change, an unknown revision got 2026-07-28 and 2026-07-28 was echoed.)
+  The agreed revision holds for the requests that name none. A second
+  `initialize` agrees again.
 - A request whose `params._meta` names
   `io.modelcontextprotocol/protocolVersion` is served in that revision,
   whatever `initialize` agreed. An unknown revision gives -32022 with
@@ -175,7 +195,12 @@ request) in the same process.
 
 ## Loading
 
-- `INPUT` defaults to `.`. It is sorted the way
+- With no `INPUT`, the server serves the folder in the environment
+  variable `CLAUDE_PROJECT_DIR` when it is set and not empty, else `.`
+  (the planner's decision). Claude Code sets that variable to the project
+  root for the servers it starts, and its docs say a server should not
+  depend on its working directory. A given `INPUT` always wins. `INPUT` is
+  sorted the way
   `load_knowledge_graph_input` sorts it: a folder that `sniff-rs graph`
   wrote, or a `graph.json`, is read; another folder is graphed. A single
   data file or a dictionary is refused at the start (exit 1, nothing on
@@ -221,8 +246,8 @@ come from `rank`; `search` words from their labels; filters; six
 must fail (an unknown node, the same node twice, no seed, an unknown
 community, two paths out of the folder, a missing file), 28 to 32 bad
 calls, and an unknown tool. A raw-line part writes
-44 cases straight to the child's stdin (negotiation for each revision and
-an unknown one, malformed JSON, invalid UTF-8, a 5 MiB line, 100,000
+cases straight to the child's stdin (`initialize` with each revision and
+two unknown ones, malformed JSON, invalid UTF-8, a 5 MiB line, 100,000
 nested brackets, batches in 2025-11-25 and in 2025-03-26, an unknown
 method, notifications and a response with no reply, six ids echoed byte
 for byte, three invalid ids, `jsonrpc` 1.0, array params, a cursor,
@@ -376,6 +401,6 @@ assistant's own documentation in December 2026:
   2025-06-18 specification recommends ("SHOULD") beside structured
   content. The spec of this phase chose Markdown, which reads better for a
   model; the JSON is in `structuredContent`.
-- Claude Code sets `CLAUDE_PROJECT_DIR` for the servers it starts and
-  says a server should not depend on its working directory. `sniff-rs mcp`
-  with no `INPUT` serves the working directory, as the spec says.
+- No project variable of another assistant is read. For Cursor, Codex and
+  Gemini CLI the user gives `INPUT`, or (Codex and Gemini CLI, whose docs
+  list it) a `cwd` setting.
