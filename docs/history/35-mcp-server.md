@@ -245,8 +245,8 @@ come from `rank`; `search` words from their labels; filters; six
 `profile_file` files spread over each folder), the schema-valid calls that
 must fail (an unknown node, the same node twice, no seed, an unknown
 community, two paths out of the folder, a missing file), 28 to 32 bad
-calls, and an unknown tool. A raw-line part writes
-cases straight to the child's stdin (`initialize` with each revision and
+calls, and an unknown tool. A raw-line part makes 47 checks on lines it
+writes straight to the child's stdin (`initialize` with each revision and
 two unknown ones, malformed JSON, invalid UTF-8, a 5 MiB line, 100,000
 nested brackets, batches in 2025-11-25 and in 2025-03-26, an unknown
 method, notifications and a response with no reply, six ids echoed byte
@@ -260,9 +260,9 @@ Results:
   folder" path (`../../Cargo.toml` from `tests/fixtures/X`) named a file
   that does not exist. The check now uses `..` and a file it writes in its
   scratch folder.
-- Then, with the final binary: **18 sessions, 3,527 checks, 0 problems**
-  (7 s; the count includes two "outside the folder" calls per data
-  session).
+- Then: **18 sessions, 3,527 checks, 0 problems** (7 s; the count
+  includes two "outside the folder" calls per data session). See "After
+  the planner's two decisions" for the count of the final binary.
 - `--break` (the CLI side of `communities` runs with `--top 1`): **24
   problems in 15 sessions, exit status 1**. The text differs in every
   revision; the structured result differs from 2025-06-18 on.
@@ -278,12 +278,14 @@ Results:
 
 ### Tests
 
-- `src/mcp_server.rs`: 6 unit tests (the bounded line reader, raw ids,
-  revisions, the text cap, the schema checker, the call filter).
-- `tests/integration.rs`: 10 tests that drive the binary over stdin and
+- `src/mcp_server.rs`: 7 unit tests (the bounded line reader, raw ids,
+  revisions, the text cap, the schema checker, the call filter, the
+  default `INPUT`).
+- `tests/integration.rs`: 12 tests that drive the binary over stdin and
   stdout (the list of the spec, plus the 2024-11-05 tool fields, the
-  2025-11-25 schema errors, a symlink out of the folder on Unix, and a
-  modern session). They need only the sniff-rs binary.
+  2025-11-25 schema errors, a symlink out of the folder on Unix, a modern
+  session, `CLAUDE_PROJECT_DIR` as the default `INPUT` (set, and empty),
+  and an explicit `INPUT` that wins over it). They need only the sniff-rs binary.
 - `src/fuzz_tests.rs`: `fuzz_mcp_messages`, `fuzz_mcp_stream`, and
   `mcp_survives_long_lines_deep_nesting_and_bad_utf8` (see below).
 
@@ -359,6 +361,25 @@ for the binary with only the refactor, before the server existed.)
   -D warnings` are clean; its 87 tests pass.
 - `xtask features`: 39 features checked, 0 with problems.
 - `xtask sweep` of the final binary: 3,774 runs, 0 problems.
+
+### After the planner's two decisions
+
+Two changes came after the review: `initialize` answers 2025-11-25 for a
+revision that is not a legacy one it speaks, and `CLAUDE_PROJECT_DIR` is
+the default `INPUT`. The checks they touch ran again:
+
+- `cargo +nightly test --release --no-fail-fast`: 939 unit tests pass (16
+  ignored), 912 integration tests pass; no timing failure.
+- `cargo test --release --no-default-features --no-fail-fast`: 617 unit
+  tests pass (13 ignored), 349 integration tests pass; no timing failure.
+- `cargo +nightly fmt --check` and the CI lint: clean. `tools/oracles`:
+  `fmt`, `clippy` clean; 87 tests pass.
+- `mcp-check` on the fixtures: **18 sessions, 3,530 checks, 0 problems**
+  (the raw-line part now has 47 checks: `initialize` with each of the
+  five revisions and two unknown ones, each with its expected revision and
+  no `resultType`). `--break`: 24 problems in 15 sessions, exit status 1.
+- `xtask compare` of the `main` binary and the new binary: 3,715 runs,
+  0 differ.
 
 ## Registration (README)
 
