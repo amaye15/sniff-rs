@@ -24,6 +24,7 @@ mod git_check;
 mod gitignore_check;
 mod image_fixtures;
 mod images_check;
+mod incremental_check;
 mod live_db_check;
 mod mcp_check;
 mod msg_check;
@@ -227,6 +228,11 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "gitignore-check",
         gitignore_check::run,
         "[--trees N] [--patterns N] [--seed S] [DIR...]   the graph walk's ignore rules against git and the ignore crate (needs git)",
+    ),
+    (
+        "incremental-check",
+        incremental_check::run,
+        "[--trees N] [--steps N] [--seed S] [DIR...]   the graph cache against runs with --no-cache, and its cache line",
     ),
 ];
 

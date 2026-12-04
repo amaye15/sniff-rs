@@ -1451,6 +1451,80 @@ mod tests {
         acc.finish("String")
     }
 
+    /// The refs of `text` against `names`, and the words the scan looked
+    /// up.
+    fn scan_logged(names: &[&str], text: &str) -> (Vec<String>, WordLog) {
+        let known = Arc::new(KnownFiles::new(names.iter().copied()));
+        let _scan = ScanGuard::new(Some(known));
+        let log = WordLogGuard::new();
+        let mut acc = ContentAccumulator::new(false);
+        acc.push(text);
+        let refs = acc.finish("String").refs;
+        (refs, log.finish())
+    }
+
+    #[test]
+    fn the_word_log_holds_every_word_looked_up_as_a_name() {
+        let (refs, log) = scan_logged(
+            &["orders.csv", "plan 3.md"],
+            "See ./Data/Orders.CSV, Plan 3.md and e.g. ab x.y",
+        );
+        assert_eq!(refs, ["data/orders.csv", "plan 3.md"]);
+        let want: HashSet<u64> = ["orders.csv", "3.md", "e.g", "x.y"]
+            .iter()
+            .map(|w| word_hash(w))
+            .collect();
+        assert_eq!(log.hashes, want);
+        assert!(!log.saturated);
+        // No log outside a guard, and a guard restores the one outside it.
+        let outer = WordLogGuard::new();
+        let (_, inner) = scan_logged(&[], "a.csv");
+        assert_eq!(inner.hashes.len(), 1);
+        assert!(outer.finish().hashes.is_empty());
+        WORD_LOG.with(|w| assert!(w.borrow().is_none()));
+    }
+
+    #[test]
+    fn the_word_log_saturates_past_its_cap() {
+        let text: String = (0..MAX_LOGGED_WORDS + 1)
+            .map(|i| format!("w{i}.x "))
+            .collect();
+        let (_, log) = scan_logged(&[], &text);
+        assert!(log.saturated);
+        assert!(log.hashes.is_empty());
+        let text: String = (0..MAX_LOGGED_WORDS).map(|i| format!("w{i}.x ")).collect();
+        let (_, log) = scan_logged(&[], &text);
+        assert!(!log.saturated);
+        assert_eq!(log.hashes.len(), MAX_LOGGED_WORDS);
+    }
+
+    #[test]
+    fn a_reference_is_still_named_only_while_its_name_is_known() {
+        let known = KnownFiles::new(["Orders.csv", "plan 3.md", "x"]);
+        assert_eq!(
+            known.lookup_names(),
+            [
+                ("3.md".to_string(), "plan 3.md".to_string()),
+                ("orders.csv".to_string(), "orders.csv".to_string()),
+            ]
+        );
+        assert!(known.still_names("orders.csv"));
+        assert!(known.still_names("data/orders.csv"));
+        assert!(known.still_names("plan 3.md"));
+        assert!(!known.still_names("week 3.md"));
+        assert!(!known.still_names("3.md"));
+        assert!(!known.still_names("data/other.csv"));
+        // Every reference a scan finds is still named by the same names.
+        let names = ["a.csv", "lecture 1.pdf", "1.pdf", "Δelta.md"];
+        let (refs, _) = scan_logged(
+            &names,
+            "x/A.csv lecture 1.pdf 1.pdf ./ΔELTA.md lecture  1.pdf",
+        );
+        assert_eq!(refs.len(), 4, "{refs:?}");
+        let known = KnownFiles::new(names);
+        assert!(refs.iter().all(|r| known.still_names(r)), "{refs:?}");
+    }
+
     fn entities(text: &str) -> Vec<(EntityKind, String)> {
         scan(text)
             .entities

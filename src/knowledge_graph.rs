@@ -1096,6 +1096,10 @@ fn same_size_paths(paths: &[PathBuf]) -> HashSet<PathBuf> {
         .collect()
 }
 
+#[cfg(test)]
+#[path = "graph_cache_tests.rs"]
+pub(crate) mod cache_tests;
+
 /// Removes cache entries no file of this run owns (a file that was
 /// deleted or renamed), and any leftover partial writes.
 fn prune_cache(dir: &Path, keep: &HashSet<String>) {
@@ -13583,20 +13587,35 @@ fn community_note(id: usize, c: &Community) -> String {
     format!("communities/{id:02} {}", sanitize_component(&c.label))
 }
 
+/// The log that the block of `sniff-rs graph hook` writes into the output
+/// folder, which it may make before the first build.
+pub(crate) const HOOK_LOG: &str = "hook.log";
+
+/// Whether `dir` (a folder) can take generated output: it is marked as
+/// this tool's, or it holds nothing (or only `HOOK_LOG`).
+pub(crate) fn may_write_into(dir: &Path) -> Result<bool> {
+    if dir.join(MARKER_FILE).exists() {
+        return Ok(true);
+    }
+    for entry in fs::read_dir(dir).with_context(|| format!("failed to read {dir:?}"))? {
+        let entry = entry.with_context(|| format!("failed to read {dir:?}"))?;
+        if entry.file_name() != HOOK_LOG {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Make `dir` ready to hold generated output: create it if missing;
-/// accept it empty or already marked as this tool's; otherwise refuse,
-/// so a real folder is never written into (or cleared) by mistake.
+/// accept it empty (or holding only the `HOOK_LOG` of `graph hook`) or
+/// already marked as this tool's; otherwise refuse, so a real folder is
+/// never written into (or cleared) by mistake.
 pub(crate) fn prepare_generated_dir(dir: &Path) -> Result<()> {
     if dir.exists() {
         if !dir.is_dir() {
             bail!("{dir:?} exists and isn't a directory");
         }
-        let marked = dir.join(MARKER_FILE).exists();
-        let empty = fs::read_dir(dir)
-            .with_context(|| format!("failed to read {dir:?}"))?
-            .next()
-            .is_none();
-        if !marked && !empty {
+        if !may_write_into(dir)? {
             bail!(
                 "{dir:?} already exists and wasn't written by sniff-rs graph - pass a new or empty directory"
             );

@@ -22950,3 +22950,590 @@ fn graph_queries_and_mcp_honour_the_ignore_rules_of_a_directory() {
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert!(server.finish().success());
 }
+
+// ---- Incremental graphs, --watch and graph hook (docs/history/38) ----
+
+/// The `cache: ...` line of a graph run.
+fn cache_line(run: &std::process::Output) -> String {
+    String::from_utf8_lossy(&run.stderr)
+        .lines()
+        .find(|l| l.starts_with("cache: "))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Sets the modified time of a file, a second later each time, so a
+/// change is seen on a file system with a coarse clock too.
+fn bump_mtime(path: &std::path::Path) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    let n = CLOCK.fetch_add(1, Ordering::SeqCst);
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_650_000_000 + n);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+}
+
+fn write_bumped(path: &std::path::Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    bump_mtime(path);
+}
+
+#[test]
+fn graph_cache_reads_again_only_files_that_name_a_new_file() {
+    let tmp = TempDir::new();
+    let data = tmp.path().join("data");
+    write_bumped(&data.join("notes.md"), "See Later.csv and plan 3.md.\n");
+    write_bumped(&data.join("other.txt"), "nothing here\n");
+    let out = tmp.path().join("out");
+    let fresh = tmp.path().join("fresh");
+    let args = ["graph", data.to_str().unwrap(), out.to_str().unwrap()];
+    let same_as_no_cache = || {
+        let cold = run_graph(&[
+            "graph",
+            data.to_str().unwrap(),
+            fresh.to_str().unwrap(),
+            "--no-cache",
+        ]);
+        assert!(cold.status.success());
+        // No cache, no cache line.
+        assert_eq!(cache_line(&cold), "");
+        for name in ["graph.json", "GRAPH_REPORT.md"] {
+            assert_eq!(
+                std::fs::read(out.join(name)).unwrap(),
+                std::fs::read(fresh.join(name)).unwrap(),
+                "{name}"
+            );
+        }
+    };
+    let run = run_graph(&args);
+    assert!(run.status.success());
+    assert_eq!(
+        cache_line(&run),
+        "cache: 0 reused, 0 re-scanned for new names, 2 read"
+    );
+    same_as_no_cache();
+    // A file that no text names: only it is read.
+    write_bumped(&data.join("unrelated.csv"), "id\n1\n");
+    let run = run_graph(&args);
+    assert_eq!(
+        cache_line(&run),
+        "cache: 2 reused, 0 re-scanned for new names, 1 read"
+    );
+    // A file that notes.md names: notes.md is scanned again, and links.
+    write_bumped(&data.join("sub/later.csv"), "id\n2\n");
+    let run = run_graph(&args);
+    assert_eq!(
+        cache_line(&run),
+        "cache: 2 reused, 1 re-scanned for new names, 1 read"
+    );
+    same_as_no_cache();
+    assert!(kg_link_any(
+        &graph_json_of(&out),
+        "references",
+        "notes.md",
+        "sub/later.csv"
+    ));
+    // Removed: no file is read, and the link goes.
+    std::fs::remove_file(data.join("sub/later.csv")).unwrap();
+    let run = run_graph(&args);
+    assert_eq!(
+        cache_line(&run),
+        "cache: 3 reused, 0 re-scanned for new names, 0 read"
+    );
+    same_as_no_cache();
+    // Every output was written through a rename: no temporary file is left.
+    for e in std::fs::read_dir(&out).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.starts_with(".sniff-rs-tmp-"), "{name}");
+    }
+}
+
+#[test]
+fn graph_run_removes_a_temporary_file_that_a_stopped_run_left() {
+    let tmp = TempDir::new();
+    let data = graph_scratch_tree(tmp.path());
+    let out = tmp.path().join("out");
+    let args = ["graph", data.to_str().unwrap(), out.to_str().unwrap()];
+    assert!(run_graph(&args).status.success());
+    let stale = out.join(".sniff-rs-tmp-1-graph.json");
+    let other = out.join("keep.sniff-rs-tmp-1-graph.json");
+    for p in [&stale, &other] {
+        std::fs::write(p, "{\"half\":").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+            .unwrap();
+    }
+    assert!(run_graph(&args).status.success());
+    assert!(!stale.exists());
+    assert!(other.exists());
+}
+
+#[test]
+fn graph_watch_and_interval_are_checked() {
+    let data = fixture("edge_knowledge_graph");
+    let input = data.to_str().unwrap();
+    for (args, needle) in [
+        (vec!["graph", input, "-", "--watch"], "OUTPUT_DIR \"-\""),
+        (
+            vec!["graph", input, "x", "--watch", "--interval", "0.1"],
+            "from 0.5 to 3600",
+        ),
+        (
+            vec!["graph", input, "x", "--watch", "--interval", "nan"],
+            "from 0.5 to 3600",
+        ),
+        (vec!["graph", input, "x", "--interval", "2"], "add --watch"),
+        (vec!["graph", input, "x", "--watch=1"], "takes no value"),
+    ] {
+        let run = run_graph(&args);
+        assert!(!run.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(err.contains(needle), "{args:?}: {err}");
+    }
+    let help = cli_text(&["graph", "--help"]);
+    for want in [
+        "--watch",
+        "--interval <SECS>",
+        "graph hook install|uninstall",
+    ] {
+        assert!(help.contains(want), "{want}");
+    }
+}
+
+/// A `sniff-rs graph ... --watch` child, its stderr collected on a thread.
+/// The child is killed when this is dropped, also when a test fails.
+struct Watcher {
+    child: std::process::Child,
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl Watcher {
+    fn start(args: &[&str]) -> Watcher {
+        use std::io::BufRead;
+        let mut child = Command::new(bin())
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = stderr.clone();
+        let pipe = child.stderr.take().unwrap();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
+                let mut s = sink.lock().unwrap();
+                s.push_str(&line);
+                s.push('\n');
+            }
+        });
+        Watcher { child, stderr }
+    }
+
+    fn stderr(&self) -> String {
+        self.stderr.lock().unwrap().clone()
+    }
+
+    /// Waits up to 60 s for `done`; panics with the stderr so far.
+    fn wait_for(&self, what: &str, done: impl Fn(&str) -> bool) {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(60) {
+            if done(&self.stderr()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("timed out waiting for {what}; stderr:\n{}", self.stderr());
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn rebuilds(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter(|l| l.contains(" rebuilt: ") || l.contains(" rebuild failed: "))
+        .collect()
+}
+
+#[test]
+fn graph_watch_builds_again_after_each_change() {
+    let tmp = TempDir::new();
+    let data = tmp.path().join("data");
+    write_bumped(&data.join("notes.md"), "See later.csv for the numbers.\n");
+    write_bumped(&data.join("a.csv"), "id,name\n1,x\n");
+    let out = tmp.path().join("out");
+    let w = Watcher::start(&[
+        "graph",
+        data.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "--watch",
+        "--interval",
+        "0.5",
+    ]);
+    w.wait_for("the first build", |e| e.contains("watching "));
+    assert!(
+        w.stderr()
+            .contains("cache: 0 reused, 0 re-scanned for new names, 2 read")
+    );
+    assert!(out.join("graph.json").is_file());
+    // A new file that a text names.
+    write_bumped(&data.join("later.csv"), "id,value\n1,2\n");
+    w.wait_for("a rebuild", |e| rebuilds(e).len() == 1);
+    let line = rebuilds(&w.stderr())[0].to_string();
+    assert!(
+        line.contains("1 file changed (1 added, 0 modified, 0 removed)")
+            && line.contains("cache: 1 reused, 1 re-scanned for new names, 1 read")
+            && line.contains(" nodes, ")
+            && line.ends_with(" s"),
+        "{line}"
+    );
+    assert!(kg_link_any(
+        &graph_json_of(&out),
+        "references",
+        "notes.md",
+        "later.csv"
+    ));
+    // A change, then a removal of every file: a failed build does not
+    // stop the watch.
+    write_bumped(&data.join("a.csv"), "id,name\n1,x\n2,y\n");
+    w.wait_for("a second rebuild", |e| rebuilds(e).len() == 2);
+    assert!(rebuilds(&w.stderr())[1].contains("1 modified"));
+    for f in ["notes.md", "a.csv", "later.csv"] {
+        std::fs::remove_file(data.join(f)).unwrap();
+    }
+    w.wait_for("a failed rebuild", |e| {
+        rebuilds(e)
+            .last()
+            .is_some_and(|l| l.contains("rebuild failed") && l.contains("3 removed"))
+    });
+    write_bumped(&data.join("back.txt"), "hello\n");
+    w.wait_for("a rebuild after the failure", |e| {
+        rebuilds(e).last().is_some_and(|l| l.contains("rebuilt: "))
+    });
+    let doc = graph_json_of(&out);
+    let ids: Vec<&str> = doc["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["type"] == "file")
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["back.txt"]);
+    // No change, no build: the writes of a build are not changes.
+    let n = rebuilds(&w.stderr()).len();
+    std::thread::sleep(std::time::Duration::from_millis(2000));
+    assert_eq!(rebuilds(&w.stderr()).len(), n, "{}", w.stderr());
+}
+
+#[test]
+fn graph_watch_does_not_watch_an_output_folder_inside_the_input() {
+    let tmp = TempDir::new();
+    let data = tmp.path().join("data");
+    write_bumped(&data.join("a.txt"), "hello\n");
+    let out = data.join("graph-out");
+    let w = Watcher::start(&[
+        "graph",
+        data.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "--watch",
+        "--interval",
+        "0.5",
+    ]);
+    w.wait_for("the first build", |e| e.contains("watching "));
+    write_bumped(&data.join("b.txt"), "world\n");
+    w.wait_for("a rebuild", |e| rebuilds(e).len() == 1);
+    // Each build writes the output folder and the cache; nothing more
+    // happens.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(rebuilds(&w.stderr()).len(), 1, "{}", w.stderr());
+}
+
+/// git with no global or system configuration, as a test user.
+fn git_quiet(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.org"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap()
+}
+
+/// `sniff-rs graph hook ...` in `dir`, with no global git configuration.
+fn graph_hook(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(bin())
+        .arg("graph")
+        .arg("hook")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn graph_hook_installs_and_uninstalls_its_block() {
+    if !git_available() {
+        return;
+    }
+    let tmp = TempDir::new();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("data")).unwrap();
+    assert!(git_quiet(&repo, &["init", "-q"]).status.success());
+    let hooks = repo.join(".git").join("hooks");
+    let names = ["post-commit", "post-merge", "post-checkout"];
+    let ok = |out: &std::process::Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // A hook of the user's own, which must survive.
+    std::fs::create_dir_all(&hooks).unwrap();
+    let mine = "#!/bin/bash\necho mine\n";
+    std::fs::write(hooks.join("post-merge"), mine).unwrap();
+    // --dry-run changes nothing.
+    let text = ok(&graph_hook(&repo, &["install", "data", "--dry-run"]));
+    assert!(text.contains("would create") && text.contains("would append the block to"));
+    assert!(!hooks.join("post-commit").exists());
+    assert_eq!(
+        std::fs::read_to_string(hooks.join("post-merge")).unwrap(),
+        mine
+    );
+    let text = ok(&graph_hook(&repo, &["install", "data"]));
+    assert!(text.contains("the hooks run: sniff-rs graph '"), "{text}");
+    for name in names {
+        let body = std::fs::read_to_string(hooks.join(name)).unwrap();
+        assert_eq!(body.matches("# sniff-rs:begin").count(), 1, "{name}");
+        assert!(body.contains("nohup sniff-rs graph '"), "{name}");
+        assert!(body.contains("data.graph/hook.log'"), "{name}: {body}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(hooks.join(name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0o111, "{name}");
+        }
+    }
+    assert!(
+        std::fs::read_to_string(hooks.join("post-merge"))
+            .unwrap()
+            .starts_with(mine)
+    );
+    assert!(
+        std::fs::read_to_string(hooks.join("post-checkout"))
+            .unwrap()
+            .contains("if [ \"$3\" = 1 ]")
+    );
+    // A second install keeps one block.
+    let text = ok(&graph_hook(&repo, &["install", "data"]));
+    assert!(text.contains("kept"), "{text}");
+    // A hook that is not a shell script: nothing changes anywhere.
+    let before: Vec<String> = names
+        .iter()
+        .map(|n| std::fs::read_to_string(hooks.join(n)).unwrap())
+        .collect();
+    std::fs::write(hooks.join("post-checkout"), "#!/usr/bin/env node\n").unwrap();
+    let out = graph_hook(&repo, &["install", "data", "other-out"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not a shell script"));
+    assert_eq!(
+        std::fs::read_to_string(hooks.join("post-commit")).unwrap(),
+        before[0]
+    );
+    std::fs::write(hooks.join("post-checkout"), &before[2]).unwrap();
+    // Not in a repository.
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    assert!(!graph_hook(&outside, &["install"]).status.success());
+    // An OUT folder that sniff-rs did not write is refused.
+    std::fs::create_dir_all(repo.join("mine")).unwrap();
+    std::fs::write(repo.join("mine/keep.txt"), "x").unwrap();
+    let out = graph_hook(&repo, &["install", "data", "mine"]);
+    assert!(!out.status.success());
+    // uninstall: the hooks it made go, the user's hook is as it was.
+    let text = ok(&graph_hook(&repo, &["uninstall", "--dry-run"]));
+    assert!(text.contains("would delete"), "{text}");
+    assert!(hooks.join("post-commit").exists());
+    ok(&graph_hook(&repo, &["uninstall"]));
+    assert!(!hooks.join("post-commit").exists());
+    assert!(!hooks.join("post-checkout").exists());
+    assert_eq!(
+        std::fs::read_to_string(hooks.join("post-merge")).unwrap(),
+        mine
+    );
+    let text = ok(&graph_hook(&repo, &["uninstall"]));
+    assert!(text.contains("kept"), "{text}");
+    // Bad use.
+    assert!(!graph_hook(&repo, &[]).status.success());
+    assert!(!graph_hook(&repo, &["remove"]).status.success());
+    assert!(!graph_hook(&repo, &["uninstall", "a", "b"]).status.success());
+    let help = cli_text(&["graph", "hook", "--help"]);
+    assert!(help.contains("--dry-run") && help.contains("core.hooksPath"));
+}
+
+#[test]
+fn graph_hook_builds_the_graph_after_a_commit() {
+    if !git_available() {
+        return;
+    }
+    let tmp = TempDir::new();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(git_quiet(&repo, &["init", "-q"]).status.success());
+    write_bumped(&repo.join("notes.md"), "See data.csv.\n");
+    write_bumped(&repo.join("data.csv"), "id\n1\n");
+    let out = tmp.path().join("repo-graph");
+    let installed = graph_hook(&repo, &["install", ".", out.to_str().unwrap()]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    // sniff-rs is found by name, on the PATH of git.
+    let dir = bin().parent().unwrap().to_path_buf();
+    let path = std::env::join_paths(
+        std::iter::once(dir).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    assert!(git_quiet(&repo, &["add", "-A"]).status.success());
+    let commit = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.org"])
+        .args(["commit", "-q", "-m", "first"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    // The build runs in the background; its last line is the status.
+    let log = out.join("hook.log");
+    let start = std::time::Instant::now();
+    let done = || {
+        std::fs::read_to_string(&log).is_ok_and(|t| {
+            t.lines()
+                .any(|l| l.contains(" links, ") && l.contains(" -> "))
+        })
+    };
+    while !done() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "no build after the commit; hook.log: {:?}",
+            std::fs::read_to_string(&log)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let doc = graph_json_of(&out);
+    assert!(kg_link_any(&doc, "references", "notes.md", "data.csv"));
+    // Wait for the background process to end before the folder goes.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_hook_block_writes_one_line_when_sniff_rs_is_not_found() {
+    if !git_available() {
+        return;
+    }
+    let tmp = TempDir::new();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(git_quiet(&repo, &["init", "-q"]).status.success());
+    let out = tmp.path().join("g");
+    assert!(
+        graph_hook(&repo, &["install", ".", out.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let hook = repo.join(".git/hooks/post-commit");
+    // A PATH with the shell tools and no sniff-rs.
+    let run = Command::new("/bin/sh")
+        .arg(&hook)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    assert!(
+        run.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let log = std::fs::read_to_string(out.join("hook.log")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("sniff-rs was not found on PATH"), "{log}");
+    // post-checkout of files (third argument 0) does nothing.
+    let run = Command::new("/bin/sh")
+        .arg(repo.join(".git/hooks/post-checkout"))
+        .args(["a", "b", "0"])
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    assert_eq!(
+        std::fs::read_to_string(out.join("hook.log"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn completions_offer_graph_hook_and_its_actions() {
+    for (shell, needles) in [
+        (
+            "bash",
+            vec!["cmd=graph_hook", "\"merge hook\"", "install uninstall"],
+        ),
+        (
+            "zsh",
+            vec!["cmd=graph_hook", "'3:action:(install uninstall)'"],
+        ),
+        (
+            "fish",
+            vec!["-a hook", "-l dry-run", "-a 'install uninstall'"],
+        ),
+        (
+            "powershell",
+            vec!["'graph_hook'", "'--dry-run'", "'install', 'uninstall'"],
+        ),
+    ] {
+        let text = cli_text(&["completions", shell]);
+        for n in needles {
+            assert!(text.contains(n), "{shell}: {n}");
+        }
+        // The graph flags of this phase.
+        let watch = if shell == "fish" {
+            "-l watch"
+        } else {
+            "--watch"
+        };
+        assert!(text.contains(watch), "{shell}");
+    }
+}

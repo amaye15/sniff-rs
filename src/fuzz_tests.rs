@@ -2643,3 +2643,44 @@ fn ignore_rules_take_linear_time_on_hostile_patterns() {
         );
     }
 }
+
+const CACHE_TOKENS: &[&[u8]] = &[
+    b"{",
+    b"}",
+    b"[",
+    b"]",
+    b"\"",
+    b",",
+    b":",
+    b"null",
+    b"true",
+    b"\"format\":",
+    b"\"words\":",
+    b"\"names\":",
+    b"\"side\":",
+    b"\"file\":",
+    b"\"key\":",
+    b"18446744073709551616",
+    b"-1",
+    b"1e309",
+    b"0000000000000000\n",
+];
+
+#[test]
+fn fuzz_graph_cache_entry() {
+    // A cache entry is a file that a crash, a disk or a person can damage.
+    // Each input is written as the entry of one CSV file, and the file is
+    // read through the cache: no panic, and the file must come out as a
+    // run with no cache reads it. Only an input with a good checksum that
+    // is not a seed may differ, and a mutation does not make one.
+    use crate::knowledge_graph::cache_tests::{FuzzTarget, checksum_ok};
+    let t = FuzzTarget::new();
+    let seeds = t.seeds.clone();
+    fuzz("graph_cache_entry", &seeds, CACHE_TOKENS, true, |b| {
+        let same = t.run(b);
+        assert!(
+            same || (checksum_ok(b) && !seeds.iter().any(|s| s == b)),
+            "a damaged cache entry was trusted"
+        );
+    });
+}

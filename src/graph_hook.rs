@@ -170,7 +170,7 @@ fn block_path(path: &Path) -> Result<String> {
 /// The block for one hook, which runs `sniff-rs graph DIR OUT`.
 pub(crate) fn block(hook: &str, dir: &str, out: &str) -> String {
     let (d, o) = (sh_quote(dir), sh_quote(out));
-    let log = sh_quote(&format!("{out}/hook.log"));
+    let log = sh_quote(&format!("{out}/{}", knowledge_graph::HOOK_LOG));
     let body = format!(
         "if command -v sniff-rs >/dev/null 2>&1; then\n  \
          ( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; mkdir -p {o} && nohup sniff-rs graph {d} {o} >{log} 2>&1 & ) || true\n\
@@ -367,13 +367,7 @@ fn install(dir: &Path, out: Option<&Path>, dry_run: bool) -> Result<()> {
     };
     // As sniff-rs graph does it: a folder it did not write is refused.
     if out_abs.exists() {
-        let marked = out_abs.join(knowledge_graph::MARKER_FILE).exists();
-        let empty = out_abs.is_dir()
-            && fs::read_dir(&out_abs)
-                .with_context(|| format!("failed to read {out_abs:?}"))?
-                .next()
-                .is_none();
-        if !marked && !empty {
+        if !out_abs.is_dir() || !knowledge_graph::may_write_into(&out_abs)? {
             bail!(
                 "{out_abs:?} already exists and wasn't written by sniff-rs graph - name a new or empty folder for OUT"
             );
@@ -478,7 +472,7 @@ mod tests {
             "",
             "echo hi\n",
             "#!/usr/bin/env node\n",
-            "#!/usr/bin/python3\n",
+            "#!/usr/bin/perl\n",
             "#!/usr/bin/env\n",
             "#!\n",
             "# not a shebang\n#!/bin/sh\n",
