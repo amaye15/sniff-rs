@@ -93,6 +93,25 @@ that read other sheets), SQL dumps and live PostgreSQL/MySQL schemas
 11 km) and a time as a day, never an exact position or time, and are off
 by default; so are `--people`, `--git` and `--columns`.
 
+**Ignore files.** The graph skips what `.gitignore` files ignore, as git
+does (gitignore(5)): build output, virtual environments, `node_modules`.
+It reads each `.gitignore` in the folder. When the folder is in a git work
+tree, it also reads each `.gitignore` above the folder up to the root of
+the work tree, and `.git/info/exclude`. A `.sniff-rs-ignore` file in the
+folder has the same syntax, and in one folder its lines win over those of
+`.gitignore`. An ignored folder is not walked, but the folder that you
+name is always walked. `--no-ignore` (or `ignore = false` under `[graph]`
+in `.sniff-rs.toml`) reads every file. The queries below and `sniff-rs
+mcp` do the same when they graph a folder. Directory profiling
+(`sniff-rs DIR`, `--combine`) and `sniff-rs diff DIR` do not read ignore
+files. The global git excludes file (`core.excludesFile`) is not read, and
+names must match in case (`core.ignorecase` is not read).
+
+```bash
+printf 'build/\n*.log\n' > ./data/.sniff-rs-ignore
+sniff-rs graph ./data/ --no-ignore        # every file, ignore files or not
+```
+
 **Add what you know.** Write links as JSON and hand them in, or put rules
 in `.sniff-rs.toml` (custom identifier patterns, aliases, links to add or
 reject, entities to ignore):

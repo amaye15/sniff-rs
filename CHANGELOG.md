@@ -7,6 +7,31 @@ All notable changes to sniff-rs are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- `sniff-rs graph` skips the files that `.gitignore` files ignore, as git
+  does (gitignore(5)). It reads each `.gitignore` in the input. When the
+  input is in a git work tree, it also reads each `.gitignore` above the
+  input up to the root of the work tree, and `.git/info/exclude`. The root
+  is the nearest folder above the input that holds `.git`; git itself is
+  not run. A `.sniff-rs-ignore` file in the input has the same syntax, and
+  in one folder its lines come after those of `.gitignore`, so they win.
+  An ignored folder is not walked, but the input folder itself always is.
+  A folder below the input that holds its own `.git` starts its own rules,
+  as a nested repository does in git. The rules are on by default;
+  `--no-ignore` or `ignore = false` under `[graph]` in the config file
+  turns them off, and the flag wins. The query commands (`explain`,
+  `path`, `rank`, `search`, `neighbors`, `subgraph`, `communities`) and
+  `sniff-rs mcp` (and its `rebuild` tool) apply the rules when they graph
+  a directory, and take `--no-ignore` too. When every file is ignored, the
+  "no files found" error says so and names `--no-ignore`. The matcher is
+  hand-rolled in `src/ignore_rules.rs`, with no new dependency.
+  - Output change: a graph of a folder that holds a `.gitignore` (or sits
+    under one) that ignores some of its files has fewer nodes. A graph
+    with no such rules is unchanged.
+  - Not changed: directory profiling (`sniff-rs DIR`, `--combine`),
+    `diff DIR` and `graph merge`, which reads `graph.json` files and walks
+    no folder.
+  - Not read: the global excludes file (`core.excludesFile`) and
+    `core.ignorecase`; names must match in case.
 - `sniff-rs agent init [DIR]`, `sniff-rs agent install` and
   `sniff-rs agent print`: write the `sniff-rs mcp` server entry and a short
   instruction text into the configuration of Claude Code, Cursor, Codex,

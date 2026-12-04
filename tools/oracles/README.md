@@ -128,6 +128,8 @@ $O queries-check --queries 40
 $O git-check --repos 25 --break      # exit status 1: the check can fail
 $O mcp-check                         # sniff-rs mcp, in every MCP revision
 $O agent-files --seeds 300           # sniff-rs agent init|install, scratch home only
+$O gitignore-check                   # 300 trees and 1000 ignore files (needs git)
+$O gitignore-check tests/fixtures .  # real trees
 ```
 
 Some checks run a helper program from the sniff-rs crate. Build the examples
@@ -157,6 +159,7 @@ first: `cargo +nightly build --release --examples`.
 | `live-db-check` | `--db` tables and declared joins | the catalogs of real PostgreSQL and MySQL servers | the two servers (see above), `psql`, `mysql` |
 | `mcp-check` | `sniff-rs mcp` in each MCP revision: tools, schemas, results, errors, raw lines | `rmcp` (the official MCP SDK) as the client, `jsonschema`, the CLI's own output | nothing |
 | `agent-files` | `sniff-rs agent init` and `install`: each written file, key order, a second run, `--dry-run`, `--uninstall` byte for byte, refusals | `serde_json` (`preserve_order`), `toml`, `serde_yaml_ng`, `pulldown-cmark`, the editing rules of the spec | nothing (`codex` and `gemini` when installed) |
+| `gitignore-check` | the files that `sniff-rs graph --list-files` walks under `.gitignore`, `.git/info/exclude` and `.sniff-rs-ignore` rules | the real `git` program (`ls-files --others --exclude-standard`); the `ignore` crate (ripgrep's walker) as a second reference | `git` |
 
 Notes:
 
@@ -183,6 +186,17 @@ Notes:
   its recipients sit deeper in the file. They are not recipients of the
   outer message (`docs/history/34-graph-parser-fuzzing.md`, section "The
   `.msg` recipients").
+- `gitignore-check` runs `git` with no global or system configuration,
+  `core.excludesFile=/dev/null` and `core.ignorecase=false`. git does not
+  read `.sniff-rs-ignore`, so the references run on a copy of each tree in
+  which a folder's `.gitignore` holds its own lines and then those of its
+  `.sniff-rs-ignore`. sniff-rs must agree with git; where the `ignore`
+  crate disagrees with git, git is right, and the check prints the first
+  such cases. For a subfolder input that git ignores (git lists nothing in
+  it, sniff-rs walks the folder it is given), the `ignore` crate is the
+  reference. With real trees (`DIR...`), the git set is every tracked or
+  untracked file, less the tracked files that the rules ignore.
+  `--break` removes the trailing `/` of every pattern that git sees.
 - `images-check` leaves out the JPEG files that `jpeg-encoder` writes with a
   corrupt optimised Huffman table, and prints how many (finding 1 of the same
   doc).

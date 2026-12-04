@@ -21,6 +21,7 @@ mod formula_refs_check;
 mod geotime_check;
 mod geotime_fixtures;
 mod git_check;
+mod gitignore_check;
 mod image_fixtures;
 mod images_check;
 mod live_db_check;
@@ -221,6 +222,11 @@ const CHECKS: &[(&str, Runner, &str)] = &[
         "agent-files",
         agent_files_check::run,
         "[--seeds N] [--seed S] [PATH...]   sniff-rs agent init|install against serde_json, toml, serde_yaml_ng, pulldown-cmark",
+    ),
+    (
+        "gitignore-check",
+        gitignore_check::run,
+        "[--trees N] [--patterns N] [--seed S] [DIR...]   the graph walk's ignore rules against git and the ignore crate (needs git)",
     ),
 ];
 
