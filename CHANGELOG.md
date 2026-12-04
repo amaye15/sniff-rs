@@ -26,7 +26,10 @@ All notable changes to sniff-rs are documented here. Format follows
   and a second run changes nothing. A JSON file keeps its other keys in
   their order, gets a `.sniff-rs-backup` copy before its first rewrite,
   and gets its old bytes back from `--uninstall` when nothing else in it
-  changed; a JSON file with comments is refused, not changed. `--help`, the usage text and the shell
+  changed; a JSON file with comments is refused, not changed. A
+  `SKILL.md` or Cursor rule that does not hold the current text gets a
+  `.sniff-rs-backup` copy (once) before it is replaced, and
+  `--uninstall` keeps an edited one and leaves the copy. `--help`, the usage text and the shell
   completions name the new command. The output of every other command is
   unchanged.
 - `sniff-rs mcp [INPUT]`: a read-only Model Context Protocol server on

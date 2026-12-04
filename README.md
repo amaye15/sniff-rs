@@ -245,11 +245,17 @@ sniff-rs agent print               # show the instruction text
 - Markdown and TOML text goes between `sniff-rs:begin` and `sniff-rs:end`
   marker lines. `--uninstall` removes the block, and our own files
   (`SKILL.md`, `sniff-rs.mdc`) when you did not edit them.
+- Before `init` or `install` replaces a `SKILL.md` or `sniff-rs.mdc` that
+  does not hold the current text (your edit, or the text of an older
+  version), it keeps a copy as `FILE.sniff-rs-backup` and says so in the
+  line. It makes this copy once: an older copy is not replaced.
+  `--uninstall` leaves the copy where it is.
 - `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME` and
   `XDG_CONFIG_HOME` move these places, as the documentation of each
   assistant says. The Windsurf path is the one that its current
-  documentation names; older Windsurf builds read
-  `~/.codeium/windsurf/mcp_config.json`.
+  documentation names for Cascade. sniff-rs does not write
+  `~/.codeium/windsurf/mcp_config.json`: that documentation names it as
+  the file of the editor's MCP discovery, a different feature.
 - `init` does not follow a symbolic link.
 
 The entry runs `sniff-rs` by name. An editor that you start from a

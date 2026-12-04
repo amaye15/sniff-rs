@@ -131,6 +131,9 @@ documentation wins.
   which names `~/.codeium/windsurf/mcp_config.json`; the module writes the
   Devin file, and `install` changes it only when the `devin` folder
   exists. The format is `mcpServers` with `command`, `args`, `env`.
+  The planner decided not to write `~/.codeium/windsurf/mcp_config.json`
+  as well: the documentation says that this file serves a different
+  feature (the editor's MCP discovery), not Cascade.
 
 ## Editing rules
 
@@ -202,8 +205,19 @@ only then writes. The fuzz targets call these functions.
   `mcp_servers` (an inline table), or `[[mcp_servers]]` is refused, with
   its line number. The rest follows the Markdown rules.
 - **Our own files** (`SKILL.md`, `sniff-rs.mdc`) are written whole.
-  `--uninstall` removes one only when its bytes are still ours, else the
-  line says `kept (edited by you)`.
+  - `init` and `install` (the same rule): when the file exists and its
+    bytes are not the current text (an edit, or the text of an older
+    version), a copy goes to `<file>.sniff-rs-backup` before the file is
+    replaced, and the line says `updated <file> (old copy in
+    <name>.sniff-rs-backup)`. The copy is made once, as for JSON: when a
+    backup is already there, it is not replaced, and the line says
+    `(an older copy stays in <name>.sniff-rs-backup; the replaced text has
+    no copy)`. `--dry-run` prints the same line and writes nothing. (The
+    planner's decision, after the first report.)
+  - `--uninstall` removes one only when its bytes are still ours, else
+    the line says `kept (edited by you)`. When it removes our file and a
+    backup is next to it, the backup stays, and the line says `removed
+    <file> (old copy kept in <name>.sniff-rs-backup)`.
 - **Directories.** A removal also removes the folders that it leaves
   empty, up to the project folder or the assistant's configuration
   folder.
@@ -431,9 +445,10 @@ differ, as intended:
 - The user-scope key in `~/.claude.json` (top-level `mcpServers`) and the
   move of the Gemini user settings with `GEMINI_CLI_HOME` are not stated
   in the documentation (see above).
-- Windsurf: only the file that the current documentation names. An older
-  Windsurf build that reads `~/.codeium/windsurf/mcp_config.json` gets
-  nothing; its folder does not count as "installed".
+- Windsurf: only the file that the current documentation names for
+  Cascade. `~/.codeium/windsurf/mcp_config.json` is not written (the
+  documentation gives it to another feature), and its folder does not
+  count as "installed".
 - Codex in a project: the spec gives `init` only the `AGENTS.md` block,
   not `.codex/config.toml` (which Codex reads only in a trusted project).
 - VS Code `install` writes nothing: the user `mcp.json` is per profile.
@@ -447,8 +462,9 @@ differ, as intended:
 - A JSON file that `install` rewrote and that the user then changed is
   not restored byte for byte by `--uninstall`: it is written in the
   2-space form, and its backup stays.
-- `install` replaces an edited `SKILL.md` or rule with our text (only the
-  uninstall keeps an edited one).
+- A `SKILL.md` or rule that the user edits a second time, after a backup
+  exists, is replaced with no new copy (the line says so). Only the
+  first backup is kept, as for JSON.
 - A marker inside a block quote or a list item, or behind a tab, is not a
   marker for sniff-rs; CommonMark could read it as HTML.
 - The TOML scanner checks structure, not every rule of TOML (numbers,
