@@ -22672,3 +22672,275 @@ fn agent_install_backs_up_an_edited_skill_and_rule_files_get_the_same_rule() {
         b"old rule\n"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The graph walk honours .gitignore and .sniff-rs-ignore
+// (docs/history/37-graph-ignore-files.md). The fixture keeps its ignore files
+// as `_gitignore` and `_sniff-rs-ignore`, so that the git of this repository
+// does not ignore fixture files. The tests copy it and give them their names.
+// ---------------------------------------------------------------------------
+
+/// Copies `edge_graph_ignore` to `dest`, with `_gitignore` named
+/// `.gitignore` and `_sniff-rs-ignore` named `.sniff-rs-ignore`.
+fn copy_ignore_fixture(dest: &std::path::Path) {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let target = match name.as_str() {
+                "_gitignore" => ".gitignore".to_string(),
+                "_sniff-rs-ignore" => ".sniff-rs-ignore".to_string(),
+                _ => name,
+            };
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to.join(target));
+            } else {
+                std::fs::copy(entry.path(), to.join(target)).unwrap();
+            }
+        }
+    }
+    copy(&fixture("edge_graph_ignore"), dest);
+}
+
+/// `sniff-rs graph DIR --list-files ARGS`, one path for each line.
+fn graph_list_files(dir: &std::path::Path, args: &[&str]) -> Vec<String> {
+    let mut all = vec!["graph", dir.to_str().unwrap(), "--list-files"];
+    all.extend_from_slice(args);
+    let out = run_graph(&all);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The ids of the file nodes of a graph document, sorted.
+fn file_node_ids(doc: &serde_json::Value) -> Vec<String> {
+    let mut ids: Vec<String> = doc["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["type"] == "file")
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The files of the fixture that the rules keep, in walk order.
+const IGNORE_FIXTURE_KEPT: [&str; 11] = [
+    ".gitignore",
+    ".sniff-rs-ignore",
+    "customers.csv",
+    "data/.gitignore",
+    "data/clean.csv",
+    "data/draft.md",
+    "docs/.gitignore",
+    "docs/index.html",
+    "docs/readme.md",
+    "keep.log",
+    "orders.csv",
+];
+
+#[test]
+fn graph_skips_what_gitignore_and_sniff_rs_ignore_ignore() {
+    let tmp = TempDir::new();
+    let data = tmp.path().join("data");
+    copy_ignore_fixture(&data);
+    // build/ is not walked, so `!build/keep.csv` cannot bring keep.csv
+    // back; `!keep.log` re-includes keep.log; audit.log is re-included by
+    // .gitignore and ignored again by .sniff-rs-ignore, which wins in the
+    // same folder; `/docs/draft.md` is anchored, so data/draft.md stays;
+    // docs/.gitignore drops page.html and keeps index.html; data/.gitignore
+    // drops the folder raw/.
+    assert_eq!(graph_list_files(&data, &[]), IGNORE_FIXTURE_KEPT);
+    let all = graph_list_files(&data, &["--no-ignore"]);
+    assert_eq!(all.len(), 20, "{all:?}");
+    for f in [
+        "app.log",
+        "audit.log",
+        "build/keep.csv",
+        "build/output.csv",
+        "data/raw/dump.csv",
+        "docs/draft.md",
+        "docs/page.html",
+        "scratch.tmp",
+        "secret1.csv",
+    ] {
+        assert!(all.contains(&f.to_string()), "{f}");
+    }
+    // The nodes of the graph are the files of the walk.
+    let doc = cli_json(&["graph", data.to_str().unwrap(), "-", "--no-cache"]);
+    assert_eq!(file_node_ids(&doc), IGNORE_FIXTURE_KEPT);
+    let doc = cli_json(&[
+        "graph",
+        data.to_str().unwrap(),
+        "-",
+        "--no-cache",
+        "--no-ignore",
+    ]);
+    let mut sorted = all.clone();
+    sorted.sort();
+    assert_eq!(file_node_ids(&doc), sorted);
+    // --list-files is not in the help, so not in the completions;
+    // --no-ignore is in both.
+    let help = cli_text(&["graph", "--help"]);
+    assert!(!help.contains("--list-files"));
+    assert!(help.contains("--no-ignore"));
+    let zsh = cli_text(&["completions", "zsh"]);
+    assert!(!zsh.contains("list-files"));
+    assert!(zsh.contains("no-ignore"));
+    for command in [
+        "explain",
+        "path",
+        "rank",
+        "search",
+        "neighbors",
+        "subgraph",
+        "communities",
+        "mcp",
+    ] {
+        assert!(
+            cli_text(&[command, "--help"]).contains("--no-ignore"),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn graph_reads_the_ignore_rules_above_the_input_in_a_work_tree() {
+    let tmp = TempDir::new();
+    let repo = tmp.path().join("repo");
+    // A work tree: the walk up from the input finds `.git` (git is not run).
+    std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), "*.md\n").unwrap();
+    std::fs::write(
+        repo.join(".gitignore"),
+        "/proj/data/clean.csv\nignored_input/\n",
+    )
+    .unwrap();
+    // A .sniff-rs-ignore above the input is not read.
+    std::fs::write(repo.join(".sniff-rs-ignore"), "orders.csv\n").unwrap();
+    let proj = repo.join("proj");
+    copy_ignore_fixture(&proj);
+    // A nested repository: the rules above it stop at its root (its *.log
+    // file stays), and its own info/exclude applies.
+    std::fs::create_dir_all(proj.join("vendor/.git/info")).unwrap();
+    std::fs::write(proj.join("vendor/.git/info/exclude"), "skip.csv\n").unwrap();
+    std::fs::write(proj.join("vendor/x.log"), "a log line\n").unwrap();
+    std::fs::write(proj.join("vendor/skip.csv"), "a\n1\n").unwrap();
+    let mut want: Vec<String> = IGNORE_FIXTURE_KEPT
+        .iter()
+        .filter(|f| !f.ends_with(".md") && **f != "data/clean.csv")
+        .map(|f| f.to_string())
+        .collect();
+    want.push("vendor/x.log".to_string());
+    assert_eq!(graph_list_files(&proj, &[]), want);
+    // The input folder itself is walked, also when a rule above ignores it.
+    let ignored = repo.join("ignored_input");
+    std::fs::create_dir_all(&ignored).unwrap();
+    std::fs::write(ignored.join("a.csv"), "a\n1\n").unwrap();
+    std::fs::write(ignored.join("b.md"), "# b\n").unwrap();
+    assert_eq!(graph_list_files(&ignored, &[]), ["a.csv"]);
+}
+
+#[test]
+fn graph_ignore_rules_can_be_turned_off_in_the_config_file() {
+    let tmp = TempDir::new();
+    let data = tmp.path().join("data");
+    copy_ignore_fixture(&data);
+    // JSON, so that the test runs in the minimal build too.
+    let config = data.join(".sniff-rs.json");
+    std::fs::write(&config, r#"{"graph": {"ignore": false}}"#).unwrap();
+    assert_eq!(graph_list_files(&data, &[]).len(), 20);
+    std::fs::write(&config, r#"{"graph": {"ignore": true}}"#).unwrap();
+    assert_eq!(graph_list_files(&data, &[]), IGNORE_FIXTURE_KEPT);
+    // The flag wins over the config file.
+    assert_eq!(graph_list_files(&data, &["--no-ignore"]).len(), 20);
+    std::fs::write(&config, r#"{"graph": {"ignore": "no"}}"#).unwrap();
+    let out = run_graph(&["graph", data.to_str().unwrap(), "--list-files"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("[graph] ignore must be true or false")
+    );
+}
+
+#[test]
+fn graph_with_every_file_ignored_says_so_and_names_no_ignore() {
+    let tmp = TempDir::new();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join(".gitignore"), "*\n").unwrap();
+    std::fs::write(data.join("a.csv"), "a\n1\n").unwrap();
+    assert!(graph_list_files(&data, &[]).is_empty());
+    let out = run_graph(&["graph", data.to_str().unwrap(), "-", "--no-cache"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no files found"), "{err}");
+    assert!(err.contains("--no-ignore"), "{err}");
+}
+
+#[test]
+fn graph_a_cached_run_after_a_new_gitignore_drops_the_ignored_files() {
+    let tmp = TempDir::new();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("a.csv"), "id,v\n1,2\n").unwrap();
+    std::fs::write(data.join("b.csv"), "id,w\n1,3\n").unwrap();
+    std::fs::write(data.join("notes.txt"), "see a.csv\n").unwrap();
+    let out = tmp.path().join("out");
+    let run = |args: &[&str]| {
+        let mut all = vec!["graph", data.to_str().unwrap(), out.to_str().unwrap()];
+        all.extend_from_slice(args);
+        let r = run_graph(&all);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        file_node_ids(&graph_json_of(&out))
+    };
+    assert_eq!(run(&[]), ["a.csv", "b.csv", "notes.txt"]);
+    std::fs::write(data.join(".gitignore"), "b.csv\n").unwrap();
+    assert_eq!(run(&[]), [".gitignore", "a.csv", "notes.txt"]);
+    assert_eq!(
+        run(&["--no-ignore"]),
+        [".gitignore", "a.csv", "b.csv", "notes.txt"]
+    );
+}
+
+#[test]
+fn graph_queries_and_mcp_honour_the_ignore_rules_of_a_directory() {
+    let tmp = TempDir::new();
+    let data = tmp.path().join("data");
+    copy_ignore_fixture(&data);
+    let d = data.to_str().unwrap();
+    // build/output.csv is a node only with --no-ignore.
+    let out = run_graph(&["neighbors", d, "build/output.csv"]);
+    assert!(!out.status.success());
+    let text = cli_text(&["neighbors", d, "build/output.csv", "--no-ignore"]);
+    assert!(text.contains("build/output.csv"), "{text}");
+    // The MCP server and its rebuild tool.
+    let mut server = McpServer::start(&[d, "--no-ignore"]);
+    server.initialize("2025-06-18");
+    let reply = server.call(1, "neighbors", serde_json::json!({"node": "build/output.csv"}));
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(server.finish().success());
+    let mut server = McpServer::start(&[d]);
+    server.initialize("2025-06-18");
+    let reply = server.call(1, "neighbors", serde_json::json!({"node": "build/output.csv"}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let reply = server.call(2, "neighbors", serde_json::json!({"node": "orders.csv"}));
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    // A rule added while the server runs applies at the next rebuild.
+    let mut rules = std::fs::read_to_string(data.join(".gitignore")).unwrap();
+    rules.push_str("orders.csv\n");
+    std::fs::write(data.join(".gitignore"), rules).unwrap();
+    let reply = server.call(3, "rebuild", serde_json::json!({}));
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let reply = server.call(4, "neighbors", serde_json::json!({"node": "orders.csv"}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(server.finish().success());
+}

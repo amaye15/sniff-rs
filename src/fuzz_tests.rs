@@ -2035,7 +2035,7 @@ fn mcp_server(tag: &str) -> (Scratch, crate::mcp_server::Server) {
         b"# Notes\nAsk a@example.com about orders.csv.\n",
     );
     let mut server =
-        crate::mcp_server::Server::start(dir.0.clone(), None, Default::default()).unwrap();
+        crate::mcp_server::Server::start(dir.0.clone(), None, Default::default(), false).unwrap();
     server.catch_panics = false;
     (dir, server)
 }
@@ -2499,4 +2499,138 @@ fn agent_editors_survive_huge_and_deep_inputs() {
     assert!(agent::md_install(Some(many.as_bytes())).is_err());
     let many = format!("{}\n", agent::TOML_BEGIN).repeat(100_000);
     assert!(agent::toml_install(Some(many.as_bytes())).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// ignore_rules: the .gitignore parser and the glob matcher
+// (docs/history/37-graph-ignore-files.md)
+// ---------------------------------------------------------------------------
+
+const IGNORE_TOKENS: &[&[u8]] = &[
+    b"*",
+    b"**",
+    b"**/",
+    b"/**",
+    b"/",
+    b"?",
+    b"[",
+    b"]",
+    b"[!",
+    b"[^",
+    b"[[:alpha:]]",
+    b"[:",
+    b":]",
+    b"a-z",
+    b"\\",
+    b"!",
+    b"#",
+    b" ",
+    b"\\ ",
+    b"\t",
+    b"\r\n",
+    b"\n",
+    b"\0",
+    b"{a,b}",
+    "\u{feff}".as_bytes(),
+    "é".as_bytes(),
+];
+
+/// Seed ignore files: the fixture's, the examples of gitignore(5), and
+/// patterns of every shape.
+fn ignore_seeds() -> Vec<Vec<u8>> {
+    let mut seeds = vec![
+        fixture("edge_graph_ignore/_gitignore"),
+        fixture("edge_graph_ignore/_sniff-rs-ignore"),
+        fixture("edge_graph_ignore/docs/_gitignore"),
+        s("*.[oa]\n*.html\n!foo.html\n/*\n!/foo\n/foo/*\n!/foo/bar\n"),
+        s("**/foo\nabc/**\na/**/b\nx**y\nq/x**/y\n**\\/z\n"),
+        s("\\#a\n\\!b\nc\\ \nd  \n[a-z]?\n[!x]*\n[[:digit:]]\n"),
+        s("a[b\n[[:bogus:]]\nz\\\n[]a]\n[a-]\n//\n/\n!\n"),
+        s("\u{feff}crlf\r\nline\r\n"),
+    ];
+    seeds.push(format!("{}b\n", "*a".repeat(300)).into_bytes());
+    seeds.push(format!("{}x\n", "**/".repeat(300)).into_bytes());
+    seeds.push(format!("{}]\n", "[".repeat(300)).into_bytes());
+    seeds
+}
+
+/// Paths to match: short ones of every shape and one long one.
+fn ignore_paths() -> Vec<Vec<u8>> {
+    let mut paths: Vec<Vec<u8>> = [
+        "a",
+        "a/b",
+        "foo/bar",
+        "x/y/z.csv",
+        "déjà/#f !",
+        "[x]/**/y?",
+        "a/aaaa/aaaab",
+    ]
+    .iter()
+    .map(|p| p.as_bytes().to_vec())
+    .collect();
+    paths.push(format!("{}b", "a/".repeat(100)).into_bytes());
+    paths
+}
+
+/// The last component of a `/`-separated path.
+fn last_name(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|&b| b == b'/') {
+        Some(i) => &path[i + 1..],
+        None => path,
+    }
+}
+
+#[test]
+fn fuzz_ignore_file() {
+    let paths = ignore_paths();
+    fuzz("ignore_file", &ignore_seeds(), IGNORE_TOKENS, true, |input| {
+        let rules = crate::ignore_rules::RuleList::parse(input);
+        for (i, p) in paths.iter().enumerate() {
+            let _ = rules.decide(p, last_name(p), i % 2 == 0);
+        }
+    });
+}
+
+#[test]
+fn fuzz_ignore_paths() {
+    // The path is the input, cut at 16 KiB (a path of the walk is shorter:
+    // each name is at most 255 bytes); the rules are fixed.
+    let text: Vec<u8> = ignore_seeds()
+        .into_iter()
+        .filter(|s| s.len() < 400)
+        .flatten()
+        .chain(b"\n*.csv\n!keep*\nbuild/\n/src/**/gen/\n".iter().copied())
+        .collect();
+    let rules = crate::ignore_rules::RuleList::parse(&text);
+    let seeds = ignore_paths();
+    fuzz("ignore_paths", &seeds, IGNORE_TOKENS, true, |input| {
+        let path = &input[..input.len().min(16 * 1024)];
+        let _ = rules.decide(path, last_name(path), false);
+        let _ = rules.decide(path, last_name(path), true);
+    });
+}
+
+#[test]
+fn ignore_rules_take_linear_time_on_hostile_patterns() {
+    // Many stars, many `**`, deep brackets and long lines, against a long
+    // path: each finishes well inside the time budget.
+    let path = format!("{}b", "a/".repeat(2000));
+    for rules in [
+        format!("/{}c\n", "*a".repeat(20_000)),
+        format!("{}c\n", "**/a/".repeat(20_000)),
+        format!("/{}c\n", "*a/".repeat(20_000)),
+        format!("{}\n", "[".repeat(100_000)),
+        format!("{}]\n", "[[:alpha:]".repeat(10_000)),
+        format!("{}\n", "a".repeat(1 << 20)),
+        "*\n".repeat(50_000),
+    ] {
+        let start = Instant::now();
+        let _ = crate::ignore_rules::fuzz_decide(rules.as_bytes(), path.as_bytes(), false);
+        assert!(
+            start.elapsed() < time_budget() * 4,
+            "{} bytes of rules took {:?}",
+            rules.len(),
+            start.elapsed()
+        );
+    }
 }

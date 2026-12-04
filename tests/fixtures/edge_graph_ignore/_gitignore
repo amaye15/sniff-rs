@@ -1,0 +1,8 @@
+# Build output and logs are not graphed.
+build/
+!build/keep.csv
+*.log
+!keep.log
+!audit.log
+secret?.csv
+/docs/draft.md

@@ -1,0 +1,3 @@
+# In this folder these lines win over .gitignore.
+audit.log
+*.tmp
