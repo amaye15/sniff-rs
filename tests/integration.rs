@@ -22987,7 +22987,7 @@ fn write_bumped(path: &std::path::Path, text: &str) {
 fn graph_cache_reads_again_only_files_that_name_a_new_file() {
     let tmp = TempDir::new();
     let data = tmp.path().join("data");
-    write_bumped(&data.join("notes.md"), "See Later.csv and plan 3.md.\n");
+    write_bumped(&data.join("notes.txt"), "See Later.csv and plan 3.md.\n");
     write_bumped(&data.join("other.txt"), "nothing here\n");
     let out = tmp.path().join("out");
     let fresh = tmp.path().join("fresh");
@@ -23024,7 +23024,7 @@ fn graph_cache_reads_again_only_files_that_name_a_new_file() {
         cache_line(&run),
         "cache: 2 reused, 0 re-scanned for new names, 1 read"
     );
-    // A file that notes.md names: notes.md is scanned again, and links.
+    // A file that notes.txt names: notes.txt is scanned again, and links.
     write_bumped(&data.join("sub/later.csv"), "id\n2\n");
     let run = run_graph(&args);
     assert_eq!(
@@ -23035,7 +23035,7 @@ fn graph_cache_reads_again_only_files_that_name_a_new_file() {
     assert!(kg_link_any(
         &graph_json_of(&out),
         "references",
-        "notes.md",
+        "notes.txt",
         "sub/later.csv"
     ));
     // Removed: no file is read, and the link goes.
@@ -23172,7 +23172,7 @@ fn rebuilds(stderr: &str) -> Vec<&str> {
 fn graph_watch_builds_again_after_each_change() {
     let tmp = TempDir::new();
     let data = tmp.path().join("data");
-    write_bumped(&data.join("notes.md"), "See later.csv for the numbers.\n");
+    write_bumped(&data.join("notes.txt"), "See later.csv for the numbers.\n");
     write_bumped(&data.join("a.csv"), "id,name\n1,x\n");
     let out = tmp.path().join("out");
     let w = Watcher::start(&[
@@ -23203,7 +23203,7 @@ fn graph_watch_builds_again_after_each_change() {
     assert!(kg_link_any(
         &graph_json_of(&out),
         "references",
-        "notes.md",
+        "notes.txt",
         "later.csv"
     ));
     // A change, then a removal of every file: a failed build does not
@@ -23211,7 +23211,7 @@ fn graph_watch_builds_again_after_each_change() {
     write_bumped(&data.join("a.csv"), "id,name\n1,x\n2,y\n");
     w.wait_for("a second rebuild", |e| rebuilds(e).len() == 2);
     assert!(rebuilds(&w.stderr())[1].contains("1 modified"));
-    for f in ["notes.md", "a.csv", "later.csv"] {
+    for f in ["notes.txt", "a.csv", "later.csv"] {
         std::fs::remove_file(data.join(f)).unwrap();
     }
     w.wait_for("a failed rebuild", |e| {
@@ -23401,7 +23401,7 @@ fn graph_hook_builds_the_graph_after_a_commit() {
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     assert!(git_quiet(&repo, &["init", "-q"]).status.success());
-    write_bumped(&repo.join("notes.md"), "See data.csv.\n");
+    write_bumped(&repo.join("notes.txt"), "See data.csv.\n");
     write_bumped(&repo.join("data.csv"), "id\n1\n");
     let out = tmp.path().join("repo-graph");
     let installed = graph_hook(&repo, &["install", ".", out.to_str().unwrap()]);
@@ -23450,7 +23450,7 @@ fn graph_hook_builds_the_graph_after_a_commit() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     let doc = graph_json_of(&out);
-    assert!(kg_link_any(&doc, "references", "notes.md", "data.csv"));
+    assert!(kg_link_any(&doc, "references", "notes.txt", "data.csv"));
     // Wait for the background process to end before the folder goes.
     std::thread::sleep(std::time::Duration::from_millis(500));
 }
