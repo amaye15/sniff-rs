@@ -1591,6 +1591,15 @@ fn backup_of(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// The file name of a backup, for an output line.
+fn backup_name(backup: &Path) -> String {
+    backup
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Refuses a symbolic link at `path` or at any directory between `base`
 /// and it. A missing part is fine: it is created later.
 fn check_no_symlinks(base: &Path, path: &Path) -> std::result::Result<(), String> {
@@ -1755,6 +1764,29 @@ fn apply_file(ctx: &Ctx, t: &Target) -> Vec<Line> {
                 }
                 lines.push(Line::new(Status::Created, &backup_shown));
             }
+            // Our own file that is not the current text (an edit, or the
+            // text of an older version) is copied once before it is
+            // replaced. An older copy is never replaced.
+            let mut own_note = None;
+            if matches!(t.kind, Kind::Own(_)) && old.is_some() {
+                let name = backup_name(&backup);
+                if fs::symlink_metadata(&backup).is_err() {
+                    if !ctx.dry_run
+                        && let Err(e) = fs::copy(&path, &backup)
+                    {
+                        lines.push(Line::refused(
+                            shown,
+                            format!("cannot write the backup {backup_shown}: {e}"),
+                        ));
+                        return lines;
+                    }
+                    own_note = Some(format!("old copy in {name}"));
+                } else {
+                    own_note = Some(format!(
+                        "an older copy stays in {name}; the replaced text has no copy"
+                    ));
+                }
+            }
             if !ctx.dry_run
                 && let Err(e) = write_file(&path, &bytes)
             {
@@ -1766,7 +1798,11 @@ fn apply_file(ctx: &Ctx, t: &Target) -> Vec<Line> {
             } else {
                 Status::Created
             };
-            lines.push(Line::new(status, shown));
+            let mut line = Line::new(status, shown);
+            if let Some(note) = own_note {
+                line = line.note(note);
+            }
+            lines.push(line);
             if restored_backup {
                 if !ctx.dry_run
                     && let Err(e) = fs::remove_file(&backup)
@@ -1781,6 +1817,9 @@ fn apply_file(ctx: &Ctx, t: &Target) -> Vec<Line> {
             }
         }
         Change::Remove => {
+            // The backup of our own file stays: it holds the user's text.
+            let kept_backup = matches!(t.kind, Kind::Own(_))
+                && fs::symlink_metadata(&backup).is_ok_and(|m| m.is_file());
             if !ctx.dry_run {
                 if let Err(e) = fs::remove_file(&path) {
                     lines.push(Line::refused(shown, format!("cannot remove it: {e}")));
@@ -1788,7 +1827,11 @@ fn apply_file(ctx: &Ctx, t: &Target) -> Vec<Line> {
                 }
                 remove_empty_parents(&path, &t.base);
             }
-            lines.push(Line::new(Status::Removed, shown));
+            let mut line = Line::new(Status::Removed, shown);
+            if kept_backup {
+                line = line.note(format!("old copy kept in {}", backup_name(&backup)));
+            }
+            lines.push(line);
         }
     }
     lines

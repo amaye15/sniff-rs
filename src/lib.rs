@@ -20651,8 +20651,10 @@ USAGE:
     reason). A second run prints unchanged. A JSON file gets only the
     "sniff-rs" key, and the other keys stay in their order; a file with
     comments is not changed (the line shows the entry to add by hand).
-    Before it rewrites a JSON file, it keeps a copy as
-    <FILE>.sniff-rs-backup. Markdown and TOML text goes between
+    Before it rewrites a JSON file, or replaces a SKILL.md or rule file
+    that is not our current text, it keeps a copy as
+    <FILE>.sniff-rs-backup (once: an older copy is not replaced).
+    Markdown and TOML text goes between
     `sniff-rs:begin` and `sniff-rs:end` marker lines. `init` does not
     follow a symbolic link. The exit status is 1 when a file was not
     changed because of a problem.

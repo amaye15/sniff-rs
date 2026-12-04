@@ -205,7 +205,9 @@ Notes:
   directory. Its parts: a scenario with every assistant and seeded files
   (other servers and keys; 4-space, one-line, tab, CRLF and BOM JSON;
   a Codex config with comments and a marker inside a multi-line string;
-  a marker inside a Markdown code fence), the refusals (JSONC, foreign or
+  a marker inside a Markdown code fence; an edited `SKILL.md`, a rule with
+  an older backup next to it, and a skill of an older version, which must
+  get a backup once and keep it after `--uninstall`), the refusals (JSONC, foreign or
   inline `mcp_servers` tables, unbalanced markers, an open fence, Latin-1),
   `--seeds N` generated JSON, TOML and Markdown seeds, and real files
   (positional paths, default: the repository's own Markdown, JSON and TOML

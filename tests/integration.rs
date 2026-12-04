@@ -22582,3 +22582,93 @@ fn agent_print_shows_the_instruction_text() {
         assert!(!env.run(bad).status.success(), "{bad:?}");
     }
 }
+
+#[test]
+fn agent_init_backs_up_an_edited_skill_once_before_it_replaces_it() {
+    let env = AgentEnv::new();
+    let p = env.project();
+    let skill = p.join(".claude/skills/sniff-rs/SKILL.md");
+    let backup = p.join(".claude/skills/sniff-rs/SKILL.md.sniff-rs-backup");
+    let args = ["init", "--assistant", "claude"];
+    assert!(env.run(&args).status.success());
+    let ours = std::fs::read(&skill).unwrap();
+    env.write(&skill, b"my first edit\n");
+    // A dry run says what the real run does and writes nothing.
+    let before = env.tree();
+    let dry = env.run(&["init", "--assistant", "claude", "--dry-run"]);
+    assert_eq!(env.tree(), before);
+    let out = env.run(&args);
+    assert!(out.status.success());
+    let line = "updated   .claude/skills/sniff-rs/SKILL.md (old copy in SKILL.md.sniff-rs-backup)";
+    assert_eq!(stdout_lines(&out)[1], line);
+    assert_eq!(stdout_lines(&dry), stdout_lines(&out));
+    assert_eq!(std::fs::read(&backup).unwrap(), b"my first edit\n");
+    assert_eq!(std::fs::read(&skill).unwrap(), ours);
+    // A second run changes nothing.
+    let tree = env.tree();
+    for line in stdout_lines(&env.run(&args)) {
+        assert!(status_of(&line) == "unchanged", "{line}");
+    }
+    assert_eq!(env.tree(), tree);
+    // An older backup is not replaced.
+    env.write(&skill, b"my second edit\n");
+    let out = env.run(&args);
+    assert_eq!(
+        stdout_lines(&out)[1],
+        "updated   .claude/skills/sniff-rs/SKILL.md (an older copy stays in SKILL.md.sniff-rs-backup; the replaced text has no copy)"
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), b"my first edit\n");
+    assert_eq!(std::fs::read(&skill).unwrap(), ours);
+    // The uninstall removes our file and leaves the backup.
+    let out = env.run(&["init", "--assistant", "claude", "--uninstall"]);
+    assert!(out.status.success());
+    assert_eq!(
+        stdout_lines(&out)[1],
+        "removed   .claude/skills/sniff-rs/SKILL.md (old copy kept in SKILL.md.sniff-rs-backup)"
+    );
+    assert!(!skill.exists());
+    assert_eq!(std::fs::read(&backup).unwrap(), b"my first edit\n");
+}
+
+#[test]
+fn agent_install_backs_up_an_edited_skill_and_rule_files_get_the_same_rule() {
+    let env = AgentEnv::new();
+    let h = env.home();
+    let skill = h.join(".claude/skills/sniff-rs/SKILL.md");
+    env.write(&skill, b"---\nname: sniff-rs\n---\nan old text\n");
+    let out = env.run(&["install", "--assistant", "claude"]);
+    assert!(out.status.success());
+    assert_eq!(
+        stdout_lines(&out)[0],
+        "updated   ~/.claude/skills/sniff-rs/SKILL.md (old copy in SKILL.md.sniff-rs-backup)"
+    );
+    assert_eq!(
+        std::fs::read(h.join(".claude/skills/sniff-rs/SKILL.md.sniff-rs-backup")).unwrap(),
+        b"---\nname: sniff-rs\n---\nan old text\n"
+    );
+    let again = env.run(&["install", "--assistant", "claude"]);
+    assert!(stdout_lines(&again)[0].starts_with("unchanged "));
+    // The Cursor rule of a project.
+    let rule = env.project().join(".cursor/rules/sniff-rs.mdc");
+    env.write(&rule, b"old rule\n");
+    let out = env.run(&["init", "--assistant", "cursor"]);
+    assert_eq!(
+        stdout_lines(&out)[1],
+        "updated   .cursor/rules/sniff-rs.mdc (old copy in sniff-rs.mdc.sniff-rs-backup)"
+    );
+    // An edited rule is kept by the uninstall, with its backup.
+    env.write(&rule, b"edited again\n");
+    let out = env.run(&["init", "--assistant", "cursor", "--uninstall"]);
+    assert_eq!(
+        stdout_lines(&out)[1],
+        "kept      .cursor/rules/sniff-rs.mdc (edited by you)"
+    );
+    assert_eq!(
+        std::fs::read(
+            env.project()
+                .join(".cursor/rules/sniff-rs.mdc.sniff-rs-backup")
+        )
+        .unwrap(),
+        b"old rule\n"
+    );
+}

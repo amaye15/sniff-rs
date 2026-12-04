@@ -674,6 +674,25 @@ fn run_case(
                 format!("{flabel}: no backup line")
             });
         }
+        // Our own file that held other text: copied once before the
+        // replacement, and an older copy stays as it was.
+        if let (Kind::Skill | Kind::Rule, Some(seed)) = (s.kind, seed) {
+            let backup = backup_of(&path);
+            let older = before.get(&key_of(env, &backup)).cloned().flatten();
+            let name = backup_name(&backup);
+            let want_note = if older.is_some() {
+                format!("(an older copy stays in {name}; the replaced text has no copy)")
+            } else {
+                format!("(old copy in {name})")
+            };
+            t.check(line.is_some_and(|l| l.ends_with(&want_note)), || {
+                format!("{flabel}: the line is {line:?}, expected the note {want_note}")
+            });
+            let want_backup = older.unwrap_or_else(|| seed.to_vec());
+            t.check(std::fs::read(&backup).ok() == Some(want_backup), || {
+                format!("{flabel}: the backup does not hold the old text")
+            });
+        }
         match s.kind {
             Kind::Json { container, typed } => {
                 check_json(t, &flabel, &text, seed, container, typed, broken)
@@ -719,18 +738,36 @@ fn run_case(
         )
     });
     // The seeds come back byte for byte (a block file gets a final line
-    // end when it had none).
+    // end when it had none). Our own file goes, and its backup stays,
+    // which the line says.
+    let u_lines = lines(&u);
     let mut want = before.clone();
     for s in &case.specs {
+        let key = key_of(env, &env.path_of(s));
+        if matches!(s.kind, Kind::Skill | Kind::Rule) {
+            let backup = backup_of(&env.path_of(s));
+            let bkey = key_of(env, &backup);
+            let shown = if s.home {
+                format!("~/{}", s.rel)
+            } else {
+                s.rel.clone()
+            };
+            if let Some(Some(b)) = installed.get(&bkey) {
+                let want_line = format!(
+                    "removed   {shown} (old copy kept in {})",
+                    backup_name(&backup)
+                );
+                t.check(u_lines.contains(&want_line), || {
+                    format!("{label}: no line {want_line:?} in {u_lines:?}")
+                });
+                want.insert(bkey, Some(b.clone()));
+            }
+            want.remove(&key);
+            continue;
+        }
         if !matches!(s.kind, Kind::Markdown | Kind::Toml) {
             continue;
         }
-        let key = env
-            .path_of(s)
-            .strip_prefix(&env.root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
         match after_block_uninstall(seed_of(s)) {
             Some(b) => {
                 want.insert(key, Some(b));
@@ -760,6 +797,29 @@ fn run_case(
         });
     }
     Ok(())
+}
+
+/// A path as a key of `Env::tree`.
+fn key_of(env: &Env, p: &Path) -> String {
+    p.strip_prefix(&env.root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// `<file>.sniff-rs-backup` next to `path`.
+fn backup_of(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".sniff-rs-backup");
+    path.with_file_name(name)
+}
+
+fn backup_name(backup: &Path) -> String {
+    backup
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// A file that sniff-rs must refuse: it exits 1, says skipped for the
@@ -1101,6 +1161,10 @@ fn fixed_scenario(env: &Env, t: &mut Tally, block: &str, broken: bool) -> Result
         (specs[5].clone(), b"\xef\xbb\xbf{\r\n\t\"theme\": \"Dark\",\r\n\t\"mcpServers\": {}\r\n}\r\n".to_vec()),
         (specs[6].clone(), b"# Gemini\r\n\r\nText\r\n".to_vec()),
         (specs[7].clone(), b"{\n  \"inputs\": [],\n  \"servers\": {\n    \"x\": {\n      \"type\": \"stdio\",\n      \"command\": \"x\"\n    }\n  }\n}\n".to_vec()),
+        // Our own files with other text: an edited skill, and a rule with
+        // an older backup next to it.
+        (specs[1].clone(), b"---\nname: sniff-rs\n---\nmy own words\n".to_vec()),
+        (specs[3].clone(), b"---\ndescription: old\n---\nold rule\n".to_vec()),
     ];
     let case = Case {
         label: "init, every assistant".to_string(),
@@ -1108,7 +1172,10 @@ fn fixed_scenario(env: &Env, t: &mut Tally, block: &str, broken: bool) -> Result
         specs: specs.clone(),
         seeds,
         dirs: vec![],
-        extra: vec![],
+        extra: vec![(
+            "project/.cursor/rules/sniff-rs.mdc.sniff-rs-backup".into(),
+            b"an older rule\n".to_vec(),
+        )],
     };
     run_case(env, t, &case, block, broken)?;
     specs = ["claude", "cursor", "codex", "gemini", "windsurf"]
@@ -1123,6 +1190,8 @@ fn fixed_scenario(env: &Env, t: &mut Tally, block: &str, broken: bool) -> Result
             b"model = \"o3\"  # mine\n\n[mcp_servers.docs]\ncommand = \"docs\"\nargs = [\n  \"a\", # one\n]\n\n[profiles.x]\nmodel = \"\"\"\n# sniff-rs:begin\n\"\"\"\n".to_vec(),
         ),
         (specs[3].clone(), b"{\"general\": {\"vimMode\": true}}".to_vec()),
+        // The skill of an older version.
+        (specs[0].clone(), b"---\nname: sniff-rs\ndescription: old\n---\nolder text\n".to_vec()),
     ];
     let case = Case {
         label: "install, every assistant".to_string(),
